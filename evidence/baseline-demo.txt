@@ -1,0 +1,72 @@
+{
+  "task": "UI-1",
+  "owner": "agent-a",
+  "state": "active",
+  "scopes": [
+    "src/ui"
+  ]
+}
+{
+  "task": "API-1",
+  "owner": "agent-b",
+  "state": "active",
+  "scopes": [
+    "src/api"
+  ]
+}
+AgentGuard: src/ui/buttons.py overlaps src/ui held by UI-1 (agent-a)
+Conflict exit status: 2
+[
+  {
+    "id": "API-1",
+    "owner": "agent-b",
+    "scopes": [
+      "src/api"
+    ],
+    "state": "active",
+    "created": "2026-12-12T11:15:04+00:00",
+    "updated": "2026-12-12T11:15:04+00:00",
+    "evidence": ""
+  },
+  {
+    "id": "UI-1",
+    "owner": "agent-a",
+    "scopes": [
+      "src/ui"
+    ],
+    "state": "active",
+    "created": "2026-12-12T11:15:03+00:00",
+    "updated": "2026-12-12T11:15:03+00:00",
+    "evidence": ""
+  }
+]
+{
+  "task": "UI-1",
+  "state": "completed"
+}
+[
+  {
+    "sequence": 1,
+    "task": "UI-1",
+    "action": "claimed",
+    "owner": "agent-a",
+    "time": "2026-12-12T11:15:03+00:00",
+    "detail": "[\"src/ui\"]"
+  },
+  {
+    "sequence": 2,
+    "task": "API-1",
+    "action": "claimed",
+    "owner": "agent-b",
+    "time": "2026-12-12T11:15:04+00:00",
+    "detail": "[\"src/api\"]"
+  },
+  {
+    "sequence": 3,
+    "task": "UI-1",
+    "action": "completed",
+    "owner": "agent-a",
+    "time": "2026-12-12T11:15:07+00:00",
+    "detail": "CLI demonstration only"
+  }
+]

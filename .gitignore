@@ -1,0 +1,7 @@
+.agentguard/
+__pycache__/
+*.py[cod]
+.venv/
+.env
+*.sqlite*
+.DS_Store
