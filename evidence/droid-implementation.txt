@@ -1,0 +1,85 @@
+Factory Droid Implementation Evidence
+=====================================
+
+Tool: Factory Droid v1.33.0 (verified with `droid --version`)
+Model selector shown in session: openrouter/free
+Note: "openrouter/free" is the session's model selector. The underlying
+model served behind that selector is not identified in this evidence and
+is not claimed here.
+Session date: 2026-12-12
+Work performed within the authorized AgentGuard project checkout only.
+
+Changed files (vs. the initial local baseline commit):
+  - agentguard.py
+      Added `audit TASK --owner OWNER --repo REPO`. The command:
+      * requires an active task with a matching recorded owner;
+      * requires --repo to be the Git top-level root (checked with
+        `git rev-parse --show-toplevel`);
+      * runs only a local Git subprocess (no shell) with a 10s timeout:
+        `git -c status.showUntrackedFiles=all
+         -c status.submoduleSummary=false
+         status -z --porcelain=v1 --untracked-files=all
+         --ignore-submodules=none`;
+      * runs Git with GIT_OPTIONAL_LOCKS=0 so the index is not rewritten
+        (verified: .git/index is byte-identical before and after audit);
+      * parses NUL-separated porcelain v1 output, including staged,
+        unstaged and untracked paths, filenames with spaces, and renames
+        (both source and destination are checked);
+      * compares each path against the admitted scopes with
+        segment-aware, case-folded containment (a parent scope covers
+        children; a child scope does not cover its parent);
+      * prints allowed/outside paths as JSON and exits 1 when any
+        outside path exists; refuses (exit 2, no silent pass) on
+        missing/inactive tasks, wrong owner, non-Git or non-top-level
+        paths, Git failures/timeouts, missing git binary, and
+        malformed status output;
+      * does not mutate the ledger, Git index or working tree, and does
+        not read tracked file contents.
+  - tests/test_agentguard.py
+      Preserved all 11 baseline tests. Added audit tests built on
+      temporary Git repositories with local per-repo identity only
+      (no global Git config changes): clean tree; staged/unstaged/
+      untracked inside and outside scope; spaced filenames; renames
+      inside and outside scope; two scopes; parent/child containment;
+      case-folding; wrong owner; missing/inactive task; non-Git path;
+      non-top-level path; missing CLI arguments. Release-readiness
+      regressions added: parser malformed-input fixtures (truncated
+      header, missing separator, unterminated path, invalid UTF-8,
+      empty path, rename missing source), rename wire-format check,
+      index byte-identity across audit, mocked Git timeout / nonzero
+      exit / missing binary failing closed, and a local submodule
+      fixture whose HEAD change is reported outside the scope.
+  - README.md
+      Documented the audit command in Quickstart (run before
+      completing the task, with the task owner's identity), the
+      practical workflow, limits (shared-checkout caveat, isolated
+      worktrees recommendation), and the exact test command.
+  - evidence/droid-implementation.txt (this file)
+
+Test command: python3 -m unittest discover -s tests -v
+Final result: Ran 44 tests — OK
+  (11 baseline + 19 audit feature tests + 14 release-readiness
+   regression tests; 0 failures)
+
+Live demonstration performed during development:
+  - claimed a task scoped to one directory, then audited a checkout
+    whose modified files lay outside that scope;
+  - audit returned those paths under "outside" with
+    "scope_match": false and exit code 1.
+
+Limitations:
+  - Read-only advisory check, not an OS sandbox and not proof of
+    authorship of any change.
+  - In a shared checkout, other agents' undeclared changes may be
+    reported; isolated clean worktrees per agent (with any shared
+    ledger kept outside them) are recommended for per-agent audits.
+  - Path matching is lexical and case-folded; symlinks and Unicode
+    aliases are not resolved.
+  - Requires git on PATH; fails closed on Git errors, timeouts and
+    malformed output.
+  - Submodule contents are reported at the submodule path level; the
+    audit does not descend into submodules.
+
+No network access, paid inference, commits, pushes, publication or
+remote creation occurred. Personal paths and secrets are excluded
+from this public evidence.
