@@ -72,7 +72,15 @@ def _decode_path(data: bytes) -> str:
 
 
 def _parse_git_status_z_entries(output: bytes) -> list[tuple[bytes, str]]:
-    """Parse git status -z --porcelain=v1 output into (status, raw_path) pairs."""
+    """Parse git status -z --porcelain=v1 output into (status, raw_path) pairs.
+
+    Rename/copy entries emit the destination path first, then a second
+    NUL-terminated source path. Both sides are audit-relevant, so both
+    contribute paths. Malformed or unexpected output raises Denied.
+    """
+    valid = {b'??', b' A', b' M', b' D', b' R', b' C', b'D ',
+             b'DD', b'AU', b'UD', b'UA', b'DU', b'AA', b'UU'}
+    valid.update(bytes((x, y)) for x in b'MTARC' for y in b' MTD')
     entries = []
     i = 0
     n = len(output)
@@ -83,6 +91,8 @@ def _parse_git_status_z_entries(output: bytes) -> list[tuple[bytes, str]]:
         status = output[i:i + 2]
         if output[i + 2] != 0x20:  # space
             raise Denied('malformed git status output: missing separator')
+        if status not in valid:
+            raise Denied('malformed or unsupported git status code')
         i += 3
 
         first_end = output.find(b'\x00', i)
@@ -91,37 +101,34 @@ def _parse_git_status_z_entries(output: bytes) -> list[tuple[bytes, str]]:
         first = _decode_path(output[i:first_end])
         i = first_end + 1
 
-        if status[0:1] in (b'R', b'C'):
+        if b'R' in status or b'C' in status:
             second_end = output.find(b'\x00', i)
             if second_end == -1:
                 raise Denied('malformed git status output: unterminated rename source')
             second = _decode_path(output[i:second_end])
             i = second_end + 1
-            if status[0:1] == b'R':
-                entries.append((status, second))
+            entries.append((status, second))
             entries.append((status, first))
         else:
             entries.append((status, first))
 
     for _, path in entries:
-        normalized_path = path.replace('\\', '/').rstrip('/')
-        if not normalized_path:
-            raise Denied('malformed git status output: empty path')
+        # Reject paths outside the portable scope grammar instead of
+        # interpreting a literal backslash in a POSIX filename as a separator.
+        scope(path)
     return entries
 
 
 def _parse_git_status_z(output: bytes) -> list[str]:
     """Parse git status -z --porcelain=v1 output into normalized changed paths."""
-    return [
-        path.replace('\\', '/').rstrip('/').casefold()
-        for _, path in _parse_git_status_z_entries(output)
-    ]
+    return [scope(path) for _, path in _parse_git_status_z_entries(output)]
 
 
 def _git_env():
     # GIT_OPTIONAL_LOCKS=0 keeps read-only Git commands from refreshing or
     # otherwise rewriting the index (verified: index bytes stay identical).
-    env = dict(os.environ)
+    # Ignore inherited Git repository/config overrides (e.g. GIT_INDEX_FILE).
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     env['GIT_OPTIONAL_LOCKS'] = '0'
     return env
 
@@ -182,7 +189,8 @@ def _resolve_repo_identity(repo_path: Path) -> dict[str, str]:
 def _run_git_status_z(repo_path: Path) -> bytes:
     """Run git status -z and return raw output."""
     result = _run_git(
-        ['-c', 'status.showUntrackedFiles=all',
+        ['-c', 'core.fsmonitor=false',
+         '-c', 'status.showUntrackedFiles=all',
          '-c', 'status.submoduleSummary=false',
          'status', '-z', '--porcelain=v1', '--untracked-files=all',
          '--ignore-submodules=none'],
@@ -322,7 +330,11 @@ class Guard:
             branch TEXT NOT NULL DEFAULT '',
             lease_expires_at TEXT NOT NULL DEFAULT '',
             last_heartbeat TEXT NOT NULL DEFAULT '',
-            fencing_token INTEGER NOT NULL DEFAULT 1)''')
+            fencing_token INTEGER NOT NULL DEFAULT 1,
+            depends_on TEXT NOT NULL DEFAULT '[]',
+            requires_review INTEGER NOT NULL DEFAULT 0,
+            review_status TEXT NOT NULL DEFAULT '',
+            reviewer TEXT NOT NULL DEFAULT '')''')
         self.db.execute('''CREATE TABLE IF NOT EXISTS events (
             sequence INTEGER PRIMARY KEY, task TEXT NOT NULL, action TEXT NOT NULL,
             owner TEXT NOT NULL, time TEXT NOT NULL, detail TEXT NOT NULL,
@@ -339,6 +351,10 @@ class Guard:
             ('lease_expires_at', "TEXT NOT NULL DEFAULT ''"),
             ('last_heartbeat', "TEXT NOT NULL DEFAULT ''"),
             ('fencing_token', 'INTEGER NOT NULL DEFAULT 1'),
+            ('depends_on', "TEXT NOT NULL DEFAULT '[]'"),
+            ('requires_review', 'INTEGER NOT NULL DEFAULT 0'),
+            ('review_status', "TEXT NOT NULL DEFAULT ''"),
+            ('reviewer', "TEXT NOT NULL DEFAULT ''"),
         ):
             if col not in task_cols:
                 self.db.execute(f'ALTER TABLE tasks ADD COLUMN {col} {ddl}')
@@ -400,11 +416,14 @@ class Guard:
         return row
 
     def claim(self, task, owner, paths, *, repo_root='', worktree_path='', branch='',
-              repo_path=None, lease_seconds=None):
+              repo_path=None, lease_seconds=None, depends_on=None, requires_review=False):
         task, owner = identifier(task), identifier(owner)
         paths = sorted(set(map(scope, paths)))
         if not paths:
             raise Denied('at least one scope required')
+        deps = sorted({identifier(d) for d in (depends_on or ())})
+        if task in deps:
+            raise Denied(f'task {task} cannot depend on itself')
         if lease_seconds is not None:
             if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float)) or not math.isfinite(lease_seconds) or lease_seconds <= 0:
                 raise Denied('lease_seconds must be positive')
@@ -416,10 +435,26 @@ class Guard:
         if repo_root and not worktree_path:
             worktree_path = repo_root
 
+        req_review = 1 if requires_review else 0
+        init_review_status = 'pending' if req_review else ''
+
         with self.transaction():
             existing = self.db.execute('SELECT state FROM tasks WHERE id=?', (task,)).fetchone()
             if existing:
                 raise Denied(f'task {task} already recorded ({existing["state"]}); use a new ID for a reviewed retry')
+            for dep in deps:
+                dep_row = self.db.execute(
+                    'SELECT id, state, requires_review, review_status FROM tasks WHERE id=?', (dep,)
+                ).fetchone()
+                if not dep_row:
+                    raise Denied(f'dependency task {dep} is not recorded')
+                if dep_row['state'] != 'completed':
+                    raise Denied(f'dependency task {dep} is {dep_row["state"]}, must be completed')
+                if dep_row['requires_review'] and dep_row['review_status'] != 'accepted':
+                    raise Denied(
+                        f'dependency task {dep} requires independent review acceptance '
+                        f'(current status: {dep_row["review_status"] or "pending"})'
+                    )
             for row in self.db.execute("SELECT id, owner, scopes, repo_root FROM tasks WHERE state='active'"):
                 if repo_root and row['repo_root'] and row['repo_root'] != repo_root:
                     continue
@@ -433,16 +468,20 @@ class Guard:
             token = self._next_fencing_token()
             self.db.execute(
                 'INSERT INTO tasks(id,owner,scopes,state,created,updated,evidence,'
-                'repo_root,worktree_path,branch,lease_expires_at,last_heartbeat,fencing_token) '
-                'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                'repo_root,worktree_path,branch,lease_expires_at,last_heartbeat,fencing_token,'
+                'depends_on,requires_review,review_status,reviewer) '
+                'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 (task, owner, json.dumps(paths), 'active', now, now, '',
-                 repo_root, worktree_path, branch, expires, now, token),
+                 repo_root, worktree_path, branch, expires, now, token,
+                 json.dumps(deps), req_review, init_review_status, ''),
             )
             self.event(task, 'claimed', owner, json.dumps(paths), fencing_token=token)
         return {
             'task': task, 'owner': owner, 'state': 'active', 'scopes': paths,
             'repo_root': repo_root, 'worktree_path': worktree_path, 'branch': branch,
             'lease_expires_at': expires, 'last_heartbeat': now, 'fencing_token': token,
+            'depends_on': deps, 'requires_review': bool(req_review),
+            'review_status': init_review_status, 'reviewer': '',
         }
 
     def heartbeat(self, task, owner, *, fencing_token=None):
@@ -603,11 +642,113 @@ class Guard:
             'receipt': receipt,
         }
 
+    def handover(self, task, from_owner, to_owner, summary, *, commit_sha='',
+                 scope_paths=None, test_receipt_seq=None, fencing_token=None):
+        """Record an append-only structured agent handover event."""
+        task = identifier(task)
+        from_owner = identifier(from_owner)
+        to_owner = identifier(to_owner)
+        if not summary or not summary.strip() or len(summary) > 4000:
+            raise Denied('provide a nonempty handover summary (max 4000 characters)')
+        if commit_sha and not re.fullmatch(r'[0-9a-fA-F]{7,64}', commit_sha):
+            raise Denied('commit_sha must be 7-64 hexadecimal characters')
+
+        with self.transaction():
+            row = self._require_active_owned(task, from_owner, fencing_token=fencing_token, check_expiry=True)
+            task_scopes = json.loads(row['scopes'])
+            if scope_paths:
+                resolved_scopes = sorted(set(map(scope, scope_paths)))
+                for s in resolved_scopes:
+                    if not any(_contained(s, ts) for ts in task_scopes):
+                        raise Denied(f'handover scope {s} is outside task admitted scopes')
+            else:
+                resolved_scopes = task_scopes
+
+            receipt_ref = None
+            if test_receipt_seq is not None:
+                rec = self.db.execute(
+                    "SELECT sequence, task, checksum, detail FROM events WHERE sequence=? AND action='test-receipt'",
+                    (int(test_receipt_seq),),
+                ).fetchone()
+                if not rec or rec['task'] != task:
+                    raise Denied(f'test-receipt {test_receipt_seq} not found for task {task}')
+                try:
+                    rec_data = json.loads(rec['detail'])
+                except json.JSONDecodeError as exc:
+                    raise Denied(f'corrupt test-receipt JSON at sequence {test_receipt_seq}: {exc}')
+                if not rec['checksum'] or not hmac.compare_digest(rec['checksum'], _receipt_checksum(rec_data)):
+                    raise Denied(f'test-receipt {test_receipt_seq} failed checksum verification')
+                receipt_ref = int(test_receipt_seq)
+
+            payload = {
+                'task': task,
+                'from_owner': from_owner,
+                'to_owner': to_owner,
+                'commit_sha': commit_sha,
+                'scopes': resolved_scopes,
+                'test_receipt_sequence': receipt_ref,
+                'fencing_token': row['fencing_token'],
+                'summary': summary,
+                'recorded_at': timestamp(),
+            }
+            checksum = _receipt_checksum(payload)
+            seq = self.event(
+                task, 'handover', from_owner,
+                json.dumps(payload, sort_keys=True),
+                fencing_token=row['fencing_token'],
+                checksum=checksum,
+            )
+        return {
+            'sequence': seq, 'task': task, 'from_owner': from_owner,
+            'to_owner': to_owner, 'commit_sha': commit_sha, 'scopes': resolved_scopes,
+            'test_receipt_sequence': receipt_ref, 'fencing_token': row['fencing_token'],
+            'checksum': checksum, 'handover': payload,
+        }
+
+    def review(self, task, reviewer, decision, notes):
+        """Record an independent review/acceptance decision for a completed task."""
+        task, reviewer = identifier(task), identifier(reviewer)
+        if decision not in ('accepted', 'rejected'):
+            raise Denied("review decision must be 'accepted' or 'rejected'")
+        if not notes or not notes.strip() or len(notes) > 4000:
+            raise Denied('provide nonempty review notes (max 4000 characters)')
+
+        with self.transaction():
+            row = self.db.execute('SELECT * FROM tasks WHERE id=?', (task,)).fetchone()
+            if not row:
+                raise Denied(f'task {task} is not recorded')
+            if row['state'] != 'completed':
+                raise Denied(f'task {task} is {row["state"]}; must be completed before review')
+            if row['requires_review'] and reviewer == row['owner']:
+                raise Denied('self-acceptance is not permitted when independent review is required')
+            now = timestamp()
+            self.db.execute(
+                'UPDATE tasks SET review_status=?, reviewer=?, updated=? WHERE id=?',
+                (decision, reviewer, now, task),
+            )
+            detail = json.dumps({
+                'decision': decision,
+                'notes': notes,
+                'task_owner': row['owner'],
+                'reviewer': reviewer,
+            }, sort_keys=True)
+            seq = self.event(
+                task, f'review-{decision}', reviewer, detail,
+                fencing_token=row['fencing_token'],
+            )
+        return {
+            'sequence': seq, 'task': task, 'owner': row['owner'],
+            'reviewer': reviewer, 'review_status': decision,
+            'requires_review': bool(row['requires_review']),
+        }
+
     def tasks(self):
         result = []
         for row in self.db.execute('SELECT * FROM tasks ORDER BY id'):
             item = dict(row)
             item['scopes'] = json.loads(item['scopes'])
+            item['depends_on'] = json.loads(item.get('depends_on') or '[]')
+            item['requires_review'] = bool(item.get('requires_review', 0))
             result.append(item)
         return result
 
@@ -715,6 +856,8 @@ def main(argv=None):
     claim.add_argument('--scope', action='append', required=True)
     claim.add_argument('--repo', default=None)
     claim.add_argument('--lease-seconds', type=float, default=None)
+    claim.add_argument('--depends-on', action='append', default=None)
+    claim.add_argument('--requires-review', action='store_true')
 
     hb = commands.add_parser('heartbeat')
     hb.add_argument('task')
@@ -765,16 +908,37 @@ def main(argv=None):
     verify = commands.add_parser('verify-receipt')
     verify.add_argument('sequence', type=int)
 
+    handover = commands.add_parser('handover')
+    handover.add_argument('task')
+    handover.add_argument('--from-owner', required=True)
+    handover.add_argument('--to-owner', required=True)
+    handover.add_argument('--summary', required=True)
+    handover.add_argument('--commit', dest='commit_sha', default='')
+    handover.add_argument('--scope', action='append', default=None)
+    handover.add_argument('--test-receipt', dest='test_receipt_seq', type=int, default=None)
+    handover.add_argument('--fencing-token', type=int, default=None)
+
+    review = commands.add_parser('review')
+    review.add_argument('task')
+    review.add_argument('--reviewer', required=True)
+    review.add_argument('--decision', choices=('accepted', 'rejected'), required=True)
+    review.add_argument('--notes', required=True)
+
     commands.add_parser('status')
     commands.add_parser('history')
     args = parser.parse_args(argv)
     guard = None
     try:
-        Path(args.db).parent.mkdir(parents=True, exist_ok=True)
+        if args.command in ('audit', 'verify-receipt'):
+            if not Path(args.db).exists():
+                raise Denied(f'ledger database not found: {args.db}')
+        else:
+            Path(args.db).parent.mkdir(parents=True, exist_ok=True)
         guard = Guard(args.db)
         if args.command == 'claim':
             result = guard.claim(args.task, args.owner, args.scope,
-                                 repo_path=args.repo, lease_seconds=args.lease_seconds)
+                                 repo_path=args.repo, lease_seconds=args.lease_seconds,
+                                 depends_on=args.depends_on, requires_review=args.requires_review)
         elif args.command == 'heartbeat':
             result = guard.heartbeat(args.task, args.owner, fencing_token=args.fencing_token)
         elif args.command == 'renew':
@@ -805,6 +969,14 @@ def main(argv=None):
             if not result['valid']:
                 print(json.dumps(result, indent=2))
                 return 1
+        elif args.command == 'handover':
+            result = guard.handover(
+                args.task, args.from_owner, args.to_owner, args.summary,
+                commit_sha=args.commit_sha, scope_paths=args.scope,
+                test_receipt_seq=args.test_receipt_seq, fencing_token=args.fencing_token,
+            )
+        elif args.command == 'review':
+            result = guard.review(args.task, args.reviewer, args.decision, args.notes)
         else:
             result = guard.tasks() if args.command == 'status' else guard.history()
         print(json.dumps(result, indent=2))

@@ -1,5 +1,7 @@
 import concurrent.futures
+import contextlib
 import hashlib
+import io
 import os
 import subprocess
 import tempfile
@@ -662,10 +664,171 @@ class GuardTests(unittest.TestCase):
             tasks = g.tasks()
             self.assertEqual(len(tasks), 1)
             self.assertEqual(tasks[0]['fencing_token'], 1)
+            self.assertEqual(tasks[0]['depends_on'], [])
+            self.assertFalse(tasks[0]['requires_review'])
             res = g.claim('NEW-1', 'two', ['docs'], lease_seconds=10)
             self.assertEqual(res['fencing_token'], 2)
         finally:
             g.close()
+
+    def test_task_dependencies_gate_claim_until_completed(self):
+        with self.assertRaises(Denied):
+            self.guard.claim('T2', 'two', ['docs'], depends_on=['MISSING'])
+
+        self.guard.claim('T1', 'one', ['src'])
+        with self.assertRaises(Denied):
+            self.guard.claim('T1', 'one', ['docs'], depends_on=['T1'])
+        with self.assertRaises(Denied):
+            self.guard.claim('T2', 'two', ['docs'], depends_on=['T1'])
+
+        self.guard.finish('T1', 'one', 'completed', 'unit tests passed')
+        res = self.guard.claim('T2', 'two', ['docs'], depends_on=['T1'])
+        self.assertEqual(res['depends_on'], ['T1'])
+
+        self.guard.claim('T3', 'three', ['tests'])
+        self.guard.release('T3', 'three', 'dropped')
+        with self.assertRaises(Denied):
+            self.guard.claim('T4', 'four', ['scripts'], depends_on=['T3'])
+
+    def test_independent_review_gate_and_self_acceptance_denied(self):
+        self.guard.claim('R1', 'author-a', ['src'], requires_review=True)
+        self.guard.finish('R1', 'author-a', 'completed', 'ready for review')
+
+        # Dependent task blocked until independent review accepts
+        with self.assertRaises(Denied):
+            self.guard.claim('R2', 'author-b', ['docs'], depends_on=['R1'])
+
+        # Self-acceptance is denied when independent review is required
+        with self.assertRaises(Denied):
+            self.guard.review('R1', 'author-a', 'accepted', 'self lgtm')
+
+        # Rejection keeps dependent tasks blocked
+        rej = self.guard.review('R1', 'reviewer-b', 'rejected', 'missing edge case')
+        self.assertEqual(rej['review_status'], 'rejected')
+        with self.assertRaises(Denied):
+            self.guard.claim('R2', 'author-b', ['docs'], depends_on=['R1'])
+
+        # Independent acceptance unblocks dependent task
+        acc = self.guard.review('R1', 'reviewer-b', 'accepted', 'verified fix')
+        self.assertEqual(acc['review_status'], 'accepted')
+        res = self.guard.claim('R2', 'author-b', ['docs'], depends_on=['R1'])
+        self.assertEqual(res['depends_on'], ['R1'])
+
+    def test_structured_handover_and_cli_flow(self):
+        c1 = self.guard.claim('H1', 'worker-a', ['src'], requires_review=True)
+        rec = self.guard.record_test_receipt(
+            'H1', 'worker-a', 'python3 -m unittest', 0, 'all 62 tests passed',
+            fencing_token=c1['fencing_token'],
+        )
+        with self.assertRaises(Denied):
+            self.guard.handover(
+                'H1', 'worker-a', 'worker-b', 'bad sha',
+                commit_sha='not-a-sha', test_receipt_seq=rec['sequence'],
+            )
+        with self.assertRaises(Denied):
+            self.guard.handover(
+                'H1', 'worker-a', 'worker-b', 'outside scope',
+                commit_sha='abc1234', scope_paths=['docs'], test_receipt_seq=rec['sequence'],
+            )
+        with self.assertRaises(Denied):
+            self.guard.handover(
+                'H1', 'worker-b', 'worker-c', 'wrong owner',
+                commit_sha='abc1234',
+            )
+
+        ho = self.guard.handover(
+            'H1', 'worker-a', 'reviewer-b', 'ready for independent review',
+            commit_sha='6d906dd', scope_paths=['src'], test_receipt_seq=rec['sequence'],
+            fencing_token=c1['fencing_token'],
+        )
+        self.assertEqual(ho['to_owner'], 'reviewer-b')
+        self.assertEqual(ho['commit_sha'], '6d906dd')
+        self.assertEqual(ho['test_receipt_sequence'], rec['sequence'])
+        self.assertEqual(len(ho['checksum']), 64)
+
+        # CLI smoke for claim --depends-on / handover / review
+        db_cli = Path(self.temp.name) / 'cli-coord.sqlite3'
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = _main([
+                '--db', str(db_cli), 'claim', 'CLI-1',
+                '--owner', 'alice', '--scope', 'src', '--requires-review',
+            ])
+        self.assertEqual(rc, 0)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = _main([
+                '--db', str(db_cli), 'handover', 'CLI-1',
+                '--from-owner', 'alice', '--to-owner', 'bob',
+                '--summary', 'handoff to reviewer', '--commit', 'cc56576',
+            ])
+            self.assertEqual(rc, 0)
+            rc = _main([
+                '--db', str(db_cli), 'complete', 'CLI-1',
+                '--owner', 'alice', '--evidence', 'done',
+            ])
+            self.assertEqual(rc, 0)
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc_self = _main([
+                '--db', str(db_cli), 'review', 'CLI-1',
+                '--reviewer', 'alice', '--decision', 'accepted', '--notes', 'self',
+            ])
+            self.assertEqual(rc_self, 2)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc_rev = _main([
+                '--db', str(db_cli), 'review', 'CLI-1',
+                '--reviewer', 'bob', '--decision', 'accepted', '--notes', 'lgtm',
+            ])
+            self.assertEqual(rc_rev, 0)
+            rc_dep = _main([
+                '--db', str(db_cli), 'claim', 'CLI-2',
+                '--owner', 'carol', '--scope', 'docs', '--depends-on', 'CLI-1',
+            ])
+            self.assertEqual(rc_dep, 0)
+
+    def test_cross_platform_path_normalization_and_case_collisions(self):
+        # Windows drive letters, UNC paths, backslashes, leading slash, dot segments
+        bad_paths = [
+            'C:\\repo\\src',
+            'C:/repo/src',
+            '\\\\server\\share\\file',
+            'src\\ui\\button.py',
+            '/src/ui',
+            'src/../secrets',
+            'src/./file.py',
+            'src\nfile.py',
+            '',
+        ]
+        for bad in bad_paths:
+            with self.subTest(bad=bad), self.assertRaises(Denied):
+                scope(bad)
+
+        self.assertEqual(scope('Src/UI/'), 'src/ui')
+        self.guard.claim('CP-1', 'win-agent', ['Src/UI/Components/'])
+        with self.assertRaises(Denied):
+            self.guard.claim('CP-2', 'linux-agent', ['src/ui/components/Button.tsx'])
+
+    def test_symlink_escape_and_rename_edge_cases_across_worktree(self):
+        self.guard.claim('SYM-1', 'agent-a', ['src'])
+        (self.git_path / 'src' / 'nested').mkdir(parents=True, exist_ok=True)
+        (self.git_path / 'src' / 'nested' / 'mod.py').write_text('x = 1\n')
+        # Rename from inside scope to outside scope in working tree
+        (self.git_path / 'outside.py').write_text('x = 1\n')
+        subprocess.run(['git', '-C', str(self.git_path), 'add', 'src/nested/mod.py'], check=True, capture_output=True)
+        subprocess.run(['git', '-C', str(self.git_path), 'commit', '-qm', 'add nested'], check=True, capture_output=True)
+        (self.git_path / 'docs').mkdir(exist_ok=True)
+        subprocess.run(['git', '-C', str(self.git_path), 'mv', 'src/nested/mod.py', 'docs/mod.py'], check=True, capture_output=True)
+
+        res_mv = self.guard.audit('SYM-1', 'agent-a', str(self.git_path))
+        self.assertFalse(res_mv['scope_match'])
+        self.assertIn('docs/mod.py', res_mv['outside'])
+        self.assertIn('src/nested/mod.py', res_mv['allowed'])
+
+        # Symlinked directory inside scope pointing outside scope
+        subprocess.run(['git', '-C', str(self.git_path), 'reset', '--hard', '-q', 'HEAD'], check=True, capture_output=True)
+        os.symlink('../../outside_dir', self.git_path / 'src' / 'escape_dir')
+        res_dir = self.guard.audit('SYM-1', 'agent-a', str(self.git_path))
+        self.assertFalse(res_dir['scope_match'])
+        self.assertIn('src/escape_dir', res_dir['outside'])
 
 
 if __name__ == '__main__':

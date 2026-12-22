@@ -4,30 +4,44 @@ A small local-first coordination ledger for coding agents working in parallel. C
 
 **Status:** runnable baseline with a Factory Droid `audit` contribution (see `evidence/droid-implementation.txt`). This is not yet a Guild submission. No private product code was used. No repository has been published.
 
-## Quickstart
+## Reproducible Setup & Usage
 
-Requires Python 3.10+ and a local filesystem. No packages, servers, keys or network required. Run all agents from the same directory with the same database (or supply the same absolute `--db` path before the command).
+Requires **Python 3.10+**, **Git** on `PATH` (for `audit` and tests), and a local filesystem. Zero third-party packages, servers, API keys, or network access are required.
 
 ```sh
+# 1. Verify the local installation (no network or external dependencies)
 python3 -m unittest discover -s tests -v
-python3 agentguard.py claim UI-1 --owner droid-a --scope src/ui --repo . --lease-seconds 300
+
+# 2. Claim tasks with optional lease, dependencies, and independent review gate
+python3 agentguard.py claim UI-1 --owner droid-a --scope src/ui --repo . --lease-seconds 300 --requires-review
 python3 agentguard.py claim API-1 --owner droid-b --scope src/api --repo . --lease-seconds 300
 # Intentionally refused: overlaps UI-1.
 python3 agentguard.py claim UI-2 --owner droid-b --scope src/ui/buttons.py
+
+# 3. Maintain lease and check status
 python3 agentguard.py heartbeat UI-1 --owner droid-a --fencing-token 1
 python3 agentguard.py renew UI-1 --owner droid-a --lease-seconds 300 --fencing-token 1
 python3 agentguard.py status
-# Advisory read-only Git check: list changed paths outside UI-1's admitted scopes.
-# Supports working-tree changes or committed diffs (--diff base..head).
+
+# 4. Advisory Git scope audit (working tree or committed diff)
 # Exits nonzero (1) when changed paths or escaping symlinks exist outside scopes.
 python3 agentguard.py audit UI-1 --owner droid-a --repo .
 python3 agentguard.py audit UI-1 --owner droid-a --repo . --diff HEAD~1..HEAD
-# Record and verify a test receipt (SHA-256 checksum over canonical metadata).
-python3 agentguard.py test-receipt UI-1 --owner droid-a --command 'python3 -m unittest' --exit-code 0 --summary '57 tests ok' --fencing-token 1
-# Example only: replace this description with real test/review evidence.
-python3 agentguard.py complete UI-1 --owner droid-a --evidence 'reviewed test results' --fencing-token 1
+
+# 5. Record a checksummed test receipt and structured handover
+python3 agentguard.py test-receipt UI-1 --owner droid-a --command 'python3 -m unittest' --exit-code 0 --summary '67 tests ok' --fencing-token 1
+python3 agentguard.py handover UI-1 --from-owner droid-a --to-owner reviewer-b --summary 'ready for review' --commit 6d906dd --test-receipt 2 --fencing-token 1
+
+# 6. Complete, independently review, and unblock dependent tasks
+python3 agentguard.py complete UI-1 --owner droid-a --evidence 'all 67 tests ok' --fencing-token 1
+python3 agentguard.py review UI-1 --reviewer reviewer-b --decision accepted --notes 'verified scope and tests'
+python3 agentguard.py claim UI-NEXT --owner droid-a --scope src/ui --depends-on UI-1
 python3 agentguard.py history
 ```
+
+Run all cooperating agents against the same `--db` path (default `.agentguard/state.sqlite3`). For multi-worktree setups, place the shared `--db` outside individual Git worktrees.
+
+See [docs/INTEGRATION_MATRIX.md](docs/INTEGRATION_MATRIX.md) for tool interoperability and platform acceptance status, and [docs/RECONCILIATION_PLAN.md](docs/RECONCILIATION_PLAN.md) for the `origin/main` + `master` reconciliation plan.
 
 An abandoned or released task releases its scopes but remains in the history. Use `release TASK --owner OWNER --reason REASON` or `abandon TASK --owner OWNER --reason REASON` only after confirming the old writer has stopped. Tasks without `--lease-seconds` have no automatic expiry; tasks with `--lease-seconds` can only be reclaimed via `reclaim` after `lease_expires_at` has passed, which increments the monotonic `fencing_token` and rejects stale-token writes. A reviewed retry uses a fresh ID.
 
