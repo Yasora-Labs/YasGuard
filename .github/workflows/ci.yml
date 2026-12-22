@@ -58,6 +58,11 @@ jobs:
 
       - name: pipx install smoke
         shell: bash
+        env:
+          PIPX_HOME: ${{ runner.temp }}/pipx-home
+          PIPX_BIN_DIR: ${{ runner.temp }}/pipx-bin
         run: |
           python -m pip install pipx
-          python -m pipx run --spec "$(ls "$RUNNER_TEMP"/dist/yasguard-*.whl)" yasguard --db "$RUNNER_TEMP/p.sqlite3" status --table
+          python -m pipx install "$(ls "$RUNNER_TEMP"/dist/yasguard-*.whl)"
+          "$RUNNER_TEMP"/pipx-bin/yasguard --db "$RUNNER_TEMP/p.sqlite3" status --table
+          "$RUNNER_TEMP"/pipx-bin/yasguard-mcp --db "$RUNNER_TEMP/p.sqlite3" < /dev/null
