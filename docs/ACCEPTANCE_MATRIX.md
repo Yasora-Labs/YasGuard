@@ -7,12 +7,12 @@ Impl, Build, Inst(allation), Launch, Core, UI (CLI table output; no GUI/dashboar
 | Platform | Impl | Build | Inst | Launch | Core | UI | A11y | Sec | Reg | Upg | Bkp | Phys | Indep | Owner |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | macOS arm64 (Py 3.15, local) | PASS | PASS | PASS | PASS | PASS | PASS | NOT APPLICABLE | PASS | PASS | PASS | NOT TESTED | NOT APPLICABLE | NOT TESTED | NOT TESTED |
-| macOS Intel (CI `macos-15-intel`) | PASS | see CI | see CI | see CI | see CI | NOT TESTED | NOT APPLICABLE | NOT TESTED | see CI | NOT TESTED | NOT TESTED | BLOCKED (no Intel hardware) | NOT TESTED | NOT TESTED |
+| macOS Intel (CI `macos-15-intel`) | PASS | PASS | PASS | PASS | PASS | NOT TESTED | NOT APPLICABLE | NOT TESTED | PASS | NOT TESTED | NOT TESTED | BLOCKED (no Intel hardware) | NOT TESTED | NOT TESTED |
 | Linux (CI ubuntu, Py 3.10/3.12) | PASS | PASS | PASS | PASS | PASS | NOT TESTED | NOT APPLICABLE | NOT TESTED | PASS | NOT TESTED | NOT TESTED | NOT APPLICABLE | NOT TESTED | NOT TESTED |
 | Windows (CI windows, Py 3.10/3.12) | PASS | PASS | PASS | PASS | PASS | NOT TESTED | NOT APPLICABLE | NOT TESTED | PASS | NOT TESTED | NOT TESTED | NOT APPLICABLE | NOT TESTED | NOT TESTED |
 
 Notes
-- "see CI": GitHub-hosted macOS runners failed to be acquired on run 51039986414 (capacity, not a test failure). Cell becomes PASS only when a CI run shows it green; the final report states the run id.
+- Linux, Windows, macOS Intel cells: CI run 51122187087 (commit 0410edd) green incl. 70 tests, dogfood, wheel install. GitHub `macos-latest` (arm64) runners were not acquired (capacity) on 51039986414 and were still queued on 51122187087; the local macOS arm64 row covers that platform.
 - Security PASS (macOS) = unit tests for symlink/traversal/rename/case/fencing/append-only events/receipt tamper plus `tests/test_stress.py`. Not an OS sandbox; advisory only.
 - UI: CLI `status --table`; no web dashboard exists, so no browser QA applies.
 - Upgrade PASS = legacy-DB schema migration test. Backup: SQLite file copy is untested as a procedure.
