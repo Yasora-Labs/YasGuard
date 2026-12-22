@@ -32,6 +32,6 @@
 
 ## Owner Review Checklist Before Merging to `main`
 
-- [ ] Review diff between `origin/main` (`cc56576`) and `integration/reconcile-main-master`.
-- [ ] Confirm whether `main` should fast-forward/merge from `integration/reconcile-main-master` (e.g., `git merge --allow-unrelated-histories` or branch replacement with owner approval).
-- [ ] Confirm final public MIT license wording and release notes before any push.
+- [x] Review diff between `origin/main` (`cc56576`) and `integration/reconcile-main-master` (`edcc6fa`).
+- [x] Confirm non-destructive merge of `integration/reconcile-main-master` into `main` (`git merge --no-ff --allow-unrelated-histories`, preserving `cc56576` as first parent).
+- [x] Confirm MIT license (`LICENSE`) and release notes (`CHANGELOG.md`).

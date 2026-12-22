@@ -1,8 +1,10 @@
-# Yasora AgentGuard
+# YasGuard — AI Agent Governance & Development Coordination
 
-A small local-first coordination ledger for coding agents working in parallel. Claim a task and its file or directory scopes before editing, reject duplicate tasks and overlapping writers, and retain a review trail when work finishes. Independent tasks may run concurrently.
+*(Formerly `yasora-agentguard`)*
 
-**Status:** runnable baseline with a Factory Droid `audit` contribution (see `evidence/droid-implementation.txt`). This is not yet a Guild submission. No private product code was used. No repository has been published.
+A small, local-first cooperative coordination ledger for coding agents working in parallel. Claim a task and its file or directory scopes before editing, reject duplicate tasks and overlapping writers, and retain a review trail when work finishes. Independent tasks may run concurrently.
+
+**Status:** runnable local baseline with Stage 1 coordination primitives (`claim`, `heartbeat`, `renew`, `reclaim`, `depends_on`, `handover`, `review`, `test-receipt`, `complete`, `release`, `abandon`, `status`, `history`) and a Factory Droid `audit` contribution (see `evidence/droid-implementation.txt`). YasGuard provides **advisory coordination safeguards**, **NOT** an OS security sandbox, process isolator, or authentication boundary. No private product code was used.
 
 ## Reproducible Setup & Usage
 
@@ -11,6 +13,15 @@ Requires **Python 3.10+**, **Git** on `PATH` (for `audit` and tests), and a loca
 ```sh
 # 1. Verify the local installation (no network or external dependencies)
 python3 -m unittest discover -s tests -v
+
+# Optional: install the zero-dependency CLI package into a virtual environment
+python3 -m venv .venv && .venv/bin/pip install --no-deps .
+yasguard --help
+```
+
+All commands below work identically via `yasguard ...` (when installed) or `python3 agentguard.py ...` (direct stdlib invocation):
+
+```sh
 
 # 2. Claim tasks with optional lease, dependencies, and independent review gate
 python3 agentguard.py claim UI-1 --owner droid-a --scope src/ui --repo . --lease-seconds 300 --requires-review
@@ -61,4 +72,4 @@ See `evidence/README.md` for honest provenance and `evidence/droid-implementatio
 
 ## License
 
-MIT (proposed for owner review before publication).
+MIT License — see [LICENSE](LICENSE).

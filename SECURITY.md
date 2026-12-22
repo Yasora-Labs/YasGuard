@@ -1,8 +1,8 @@
-# Security Policy — Yasora AgentGuard
+# Security Policy — YasGuard
 
 ## Scope and Threat Model
 
-Yasora AgentGuard is a local-first coordination ledger for cooperating coding agents.
+YasGuard (formerly `yasora-agentguard`) is a local-first cooperative coordination ledger for coding agents.
 
 - **Atomic ledger admission:** Uses SQLite `BEGIN IMMEDIATE` transactions to serialize `claim`, `heartbeat`, `renew`, `reclaim`, `release`, `complete`, `abandon`, `test-receipt`, `handover`, and `review` operations across cooperating processes on a local filesystem.
 - **Cooperative metadata:** `--owner`, `--from-owner`, `--to-owner`, and `--reviewer` values are cooperative labels, not credentials, secrets, or cryptographic identities.
@@ -26,4 +26,4 @@ Yasora AgentGuard is a local-first coordination ledger for cooperating coding ag
 
 ## Reporting
 
-Once the canonical public repository is published under `Yasora-Labs`, report security issues through the repository's maintainers or GitHub security advisories.
+Report security issues through the `Yasora-Labs/YasGuard` repository maintainers or GitHub security advisories.

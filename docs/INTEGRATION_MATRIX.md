@@ -1,6 +1,6 @@
 # Tool Interoperability & Platform Acceptance Matrix
 
-Yasora AgentGuard is a **local-first, cooperative advisory coordination ledger** using Python's standard library (`sqlite3`, `subprocess`, `argparse`, `hashlib`) and local `git`. It is **not** an OS security sandbox, process isolator, or authentication boundary.
+YasGuard (formerly `yasora-agentguard`) is a **local-first, cooperative advisory coordination ledger** using Python's standard library (`sqlite3`, `subprocess`, `argparse`, `hashlib`) and local `git`. It is **not** an OS security sandbox, process isolator, or authentication boundary.
 
 ## Tool & Agent Interoperability Matrix
 

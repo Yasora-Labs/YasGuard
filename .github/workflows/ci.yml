@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "master", "integration/*"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.10", "3.12"]
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Configure Git identity for test repos
+        run: |
+          git config --global user.name "YasGuard CI"
+          git config --global user.email "ci@example.com"
+
+      - name: Run unittest suite
+        run: python -m unittest discover -s tests -v
+
+      - name: Verify CLI package install and smoke run
+        run: |
+          python -m pip install --no-deps .
+          yasguard --help
+          yasguard --db "${{ runner.temp }}/smoke.sqlite3" status
