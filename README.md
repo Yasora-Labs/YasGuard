@@ -10,27 +10,30 @@ Requires Python 3.10+ and a local filesystem. No packages, servers, keys or netw
 
 ```sh
 python3 -m unittest discover -s tests -v
-python3 agentguard.py claim UI-1 --owner droid-a --scope src/ui
-python3 agentguard.py claim API-1 --owner droid-b --scope src/api
+python3 agentguard.py claim UI-1 --owner droid-a --scope src/ui --repo . --lease-seconds 300
+python3 agentguard.py claim API-1 --owner droid-b --scope src/api --repo . --lease-seconds 300
 # Intentionally refused: overlaps UI-1.
 python3 agentguard.py claim UI-2 --owner droid-b --scope src/ui/buttons.py
+python3 agentguard.py heartbeat UI-1 --owner droid-a --fencing-token 1
+python3 agentguard.py renew UI-1 --owner droid-a --lease-seconds 300 --fencing-token 1
 python3 agentguard.py status
-# Advisory read-only check: list changed paths outside UI-1's admitted scopes.
-# Run before completing the task; audit requires an active task and exits
-# nonzero (1) when changed paths outside the scopes exist. In a shared
-# checkout another agent's changes may be reported, so prefer isolated,
-# clean worktrees per agent and keep a shared ledger outside them.
+# Advisory read-only Git check: list changed paths outside UI-1's admitted scopes.
+# Supports working-tree changes or committed diffs (--diff base..head).
+# Exits nonzero (1) when changed paths or escaping symlinks exist outside scopes.
 python3 agentguard.py audit UI-1 --owner droid-a --repo .
+python3 agentguard.py audit UI-1 --owner droid-a --repo . --diff HEAD~1..HEAD
+# Record and verify a test receipt (SHA-256 checksum over canonical metadata).
+python3 agentguard.py test-receipt UI-1 --owner droid-a --command 'python3 -m unittest' --exit-code 0 --summary '57 tests ok' --fencing-token 1
 # Example only: replace this description with real test/review evidence.
-python3 agentguard.py complete UI-1 --owner droid-a --evidence 'reviewed test results'
+python3 agentguard.py complete UI-1 --owner droid-a --evidence 'reviewed test results' --fencing-token 1
 python3 agentguard.py history
 ```
 
-An abandoned task releases its scopes but remains in the history. Use `abandon TASK --owner OWNER --reason REASON` only after confirming the old writer has stopped. A reviewed retry uses a fresh ID. There is intentionally no automatic expiry that could silently let two writers overlap.
+An abandoned or released task releases its scopes but remains in the history. Use `release TASK --owner OWNER --reason REASON` or `abandon TASK --owner OWNER --reason REASON` only after confirming the old writer has stopped. Tasks without `--lease-seconds` have no automatic expiry; tasks with `--lease-seconds` can only be reclaimed via `reclaim` after `lease_expires_at` has passed, which increments the monotonic `fencing_token` and rejects stale-token writes. A reviewed retry uses a fresh ID.
 
 ## Design and limits
 
-SQLite `BEGIN IMMEDIATE` serializes claim and finish decisions across cooperating processes. Task IDs are unique. Path matching is lexical, repository-relative, case-folded and segment-aware. This is conservative on case-sensitive filesystems. It does not resolve symlinks, Unicode aliases, Git rename operations or writes outside declared scopes. Do not use symlinked scope paths; use a single checkout and a shared local database. No distributed guarantees, process fencing, authentication, tamper-proof audit, or OS file enforcement are provided. Owner IDs are labels, not secrets or credentials. All writers must cooperate. Completion evidence is caller-supplied; the ledger does not prove that tests passed. A successful claim is necessary under this workflow, not sufficient for code review or security approval. Never store credentials or sensitive logs in evidence.
+SQLite `BEGIN IMMEDIATE` serializes claim, heartbeat, renew, reclaim, release, finish, and audit-event decisions across cooperating local processes. Task IDs are unique. Path matching is lexical, repository-relative, case-folded and segment-aware. Audit checks both working-tree changes (`git status -z`) and committed diffs (`git diff --raw -z --diff`), including both sides of renames and symlink target containment within the repository and admitted scopes. The `events` table uses SQLite `BEFORE UPDATE`/`BEFORE DELETE` triggers to enforce append-only behavior inside SQLite and stores SHA-256 checksums for `test-receipt` metadata. No distributed guarantees, OS-level security enforcement, process fencing, authentication, tamper-proof filesystem audit, or Orca focus control are provided. Owner IDs are cooperative labels, not secrets or credentials. All writers must cooperate. Completion evidence and test receipts are caller-supplied; the ledger does not execute tests or prove authorship. Never store credentials or sensitive logs in evidence.
 
 ## Factory Droid contribution
 

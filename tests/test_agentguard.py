@@ -406,6 +406,267 @@ class GuardTests(unittest.TestCase):
         self.assertFalse(result['scope_match'])
         self.assertIn('sub', result['outside'])
 
+    # ---- Stage 1: identity, leases, fencing tokens, append-only events, committed-diff & symlink audits ----
+
+    def test_claim_records_repo_worktree_branch_and_repo_isolation(self):
+        wt_path = Path(self.temp.name) / 'wt-feature'
+        subprocess.run(
+            ['git', '-C', str(self.git_path), 'worktree', 'add', '-q', '-b', 'feat-ui', str(wt_path)],
+            check=True, capture_output=True,
+        )
+        res = self.guard.claim('T1', 'agent-a', ['src/ui'], repo_path=str(wt_path))
+        self.assertEqual(Path(res['repo_root']).resolve(), self.git_path.resolve())
+        self.assertEqual(Path(res['worktree_path']).resolve(), wt_path.resolve())
+        self.assertEqual(res['branch'], 'feat-ui')
+        self.assertEqual(res['fencing_token'], 1)
+
+        # Same repo_root across main checkout still rejects overlapping scope
+        with self.assertRaises(Denied):
+            self.guard.claim('T2', 'agent-b', ['src/ui/btn.py'], repo_path=str(self.git_path))
+
+        # A different repository can claim the same relative path
+        other_repo = Path(self.temp.name) / 'other_repo'
+        other_repo.mkdir()
+        _init_git_repo(other_repo)
+        res2 = self.guard.claim('T3', 'agent-b', ['src/ui'], repo_path=str(other_repo))
+        self.assertEqual(res2['fencing_token'], 2)
+
+    def test_lease_heartbeat_and_renew(self):
+        claimed = self.guard.claim('L1', 'agent-a', ['src'], lease_seconds=5)
+        token = claimed['fencing_token']
+        self.assertTrue(claimed['lease_expires_at'])
+        hb = self.guard.heartbeat('L1', 'agent-a', fencing_token=token)
+        self.assertEqual(hb['fencing_token'], token)
+        renewed = self.guard.renew('L1', 'agent-a', 30, fencing_token=token)
+        self.assertGreater(renewed['lease_expires_at'], claimed['lease_expires_at'])
+        actions = [e['action'] for e in self.guard.history()]
+        self.assertEqual(actions, ['claimed', 'heartbeat', 'renew'])
+
+    def test_no_auto_release_without_lease_expiry(self):
+        self.guard.claim('L2', 'agent-a', ['src'])
+        with self.assertRaises(Denied):
+            self.guard.reclaim('L2', 'agent-b', reason='try steal')
+
+    def test_reclaim_before_expiry_denied(self):
+        self.guard.claim('L3', 'agent-a', ['src'], lease_seconds=60)
+        with self.assertRaises(Denied):
+            self.guard.reclaim('L3', 'agent-b', reason='too early')
+
+    def test_crash_recovery_stale_reclaim_and_fencing_token_rejection(self):
+        claimed = self.guard.claim('L4', 'agent-a', ['src'], lease_seconds=0.05)
+        old_token = claimed['fencing_token']
+        time.sleep(0.08)
+
+        # Expired lease blocks heartbeat/renew/receipt for old writer
+        with self.assertRaises(Denied):
+            self.guard.heartbeat('L4', 'agent-a', fencing_token=old_token)
+        with self.assertRaises(Denied):
+            self.guard.renew('L4', 'agent-a', 10, fencing_token=old_token)
+
+        reclaimed = self.guard.reclaim('L4', 'agent-b', lease_seconds=30, reason='agent-a crashed')
+        new_token = reclaimed['fencing_token']
+        self.assertGreater(new_token, old_token)
+        self.assertEqual(reclaimed['owner'], 'agent-b')
+
+        # Stale token writes are rejected even if caller passes old token
+        for fn in (
+            lambda: self.guard.heartbeat('L4', 'agent-a', fencing_token=old_token),
+            lambda: self.guard.heartbeat('L4', 'agent-b', fencing_token=old_token),
+            lambda: self.guard.renew('L4', 'agent-b', 10, fencing_token=old_token),
+            lambda: self.guard.finish('L4', 'agent-b', 'completed', 'done', fencing_token=old_token),
+            lambda: self.guard.release('L4', 'agent-b', 'stop', fencing_token=old_token),
+            lambda: self.guard.record_test_receipt('L4', 'agent-b', 'pytest', 0, 'ok', fencing_token=old_token),
+            lambda: self.guard.audit('L4', 'agent-b', str(self.git_path), fencing_token=old_token),
+        ):
+            with self.assertRaises(Denied):
+                fn()
+
+        # New owner with new_token succeeds
+        self.guard.heartbeat('L4', 'agent-b', fencing_token=new_token)
+        self.guard.finish('L4', 'agent-b', 'completed', 'recovered and verified', fencing_token=new_token)
+        actions = [e['action'] for e in self.guard.history()]
+        self.assertEqual(actions, ['claimed', 'stale-reclaim', 'heartbeat', 'completed'])
+
+    def test_concurrent_multiprocess_claim_and_reclaim_contention(self):
+        script = Path(__file__).resolve().parent.parent / 'agentguard.py'
+        # 6 concurrent processes race to claim the same scope
+        procs = [
+            subprocess.Popen(
+                [os.sys.executable, str(script), '--db', str(self.path),
+                 'claim', f'MP-{i}', '--owner', f'proc-{i}', '--scope', 'src/shared',
+                 '--lease-seconds', '0.05'],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            for i in range(6)
+        ]
+        codes = [p.wait(timeout=15) for p in procs]
+        for p in procs:
+            p.stdout.close()
+            p.stderr.close()
+        self.assertEqual(codes.count(0), 1)
+        self.assertEqual(codes.count(2), 5)
+
+        winner = self.guard.tasks()[0]['id']
+        time.sleep(0.08)
+
+        # 6 concurrent processes race to reclaim the expired lease
+        reclaim_procs = [
+            subprocess.Popen(
+                [os.sys.executable, str(script), '--db', str(self.path),
+                 'reclaim', winner, '--owner', f'rescuer-{i}',
+                 '--reason', 'heartbeat missed', '--lease-seconds', '30'],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            for i in range(6)
+        ]
+        rcodes = [p.wait(timeout=15) for p in reclaim_procs]
+        for p in reclaim_procs:
+            p.stdout.close()
+            p.stderr.close()
+        self.assertEqual(rcodes.count(0), 1)
+        self.assertEqual(rcodes.count(2), 5)
+        task_row = self.guard.tasks()[0]
+        self.assertEqual(task_row['fencing_token'], 2)
+        self.assertTrue(task_row['owner'].startswith('rescuer-'))
+
+    def test_append_only_events_rejects_update_and_delete(self):
+        import sqlite3
+        self.guard.claim('E1', 'agent-a', ['src'])
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.guard.db.execute("UPDATE events SET detail='tampered' WHERE sequence=1")
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.guard.db.execute("DELETE FROM events WHERE sequence=1")
+
+    def test_test_receipt_checksum_and_tamper_detection(self):
+        claimed = self.guard.claim('R1', 'agent-a', ['src'])
+        rec = self.guard.record_test_receipt(
+            'R1', 'agent-a', 'python3 -m unittest', 0, '44 tests ok',
+            fencing_token=claimed['fencing_token'],
+        )
+        verified = self.guard.verify_test_receipt(rec['sequence'])
+        self.assertTrue(verified['valid'])
+        self.assertEqual(verified['checksum'], rec['checksum'])
+        self.assertTrue(verified['receipt']['passed'])
+
+        # Simulate external tampering by bypassing trigger in a fresh raw connection
+        import sqlite3
+        raw = sqlite3.connect(self.path)
+        try:
+            raw.execute('DROP TRIGGER events_no_update')
+            raw.execute("UPDATE events SET checksum=? WHERE sequence=?", ('0' * 64, rec['sequence']))
+            raw.commit()
+        finally:
+            raw.close()
+        tampered = self.guard.verify_test_receipt(rec['sequence'])
+        self.assertFalse(tampered['valid'])
+
+    def test_release_and_unauthorized_transitions(self):
+        self.guard.claim('U1', 'agent-a', ['src'])
+        with self.assertRaises(Denied):
+            self.guard.heartbeat('U1', 'agent-b')
+        with self.assertRaises(Denied):
+            self.guard.renew('U1', 'agent-b', 10)
+        with self.assertRaises(Denied):
+            self.guard.release('U1', 'agent-b', 'steal')
+        with self.assertRaises(Denied):
+            self.guard.record_test_receipt('U1', 'agent-b', 'pytest', 0, 'ok')
+
+        rel = self.guard.release('U1', 'agent-a', 'handing off cleanly')
+        self.assertEqual(rel['state'], 'abandoned')
+        self.assertEqual([e['action'] for e in self.guard.history()], ['claimed', 'release'])
+
+        # Inactive task cannot be heartbeated, renewed, released, or reclaimed
+        with self.assertRaises(Denied):
+            self.guard.heartbeat('U1', 'agent-a')
+        with self.assertRaises(Denied):
+            self.guard.reclaim('U1', 'agent-b', reason='closed')
+
+    def test_audit_committed_diff_inside_and_outside_scope(self):
+        (self.git_path / 'src' / 'ok.py').write_text('x = 1\n')
+        subprocess.run(['git', '-C', str(self.git_path), 'add', 'src/ok.py'], check=True, capture_output=True)
+        subprocess.run(['git', '-C', str(self.git_path), 'commit', '-qm', 'in-scope'], check=True, capture_output=True)
+
+        self.guard.claim('D1', 'agent-a', ['src'])
+        ok_res = self.guard.audit('D1', 'agent-a', str(self.git_path), diff_range='HEAD~1..HEAD')
+        self.assertTrue(ok_res['scope_match'])
+        self.assertEqual(ok_res['allowed'], ['src/ok.py'])
+        self.assertEqual(ok_res['outside'], [])
+
+        (self.git_path / 'README.md').write_text('outside edit\n')
+        subprocess.run(['git', '-C', str(self.git_path), 'add', 'README.md'], check=True, capture_output=True)
+        subprocess.run(['git', '-C', str(self.git_path), 'commit', '-qm', 'out-of-scope'], check=True, capture_output=True)
+
+        bad_res = self.guard.audit('D1', 'agent-a', str(self.git_path), diff_range='HEAD~1..HEAD')
+        self.assertFalse(bad_res['scope_match'])
+        self.assertEqual(bad_res['outside'], ['readme.md'])
+
+        # Flag injection in diff_range must fail closed
+        with self.assertRaises(Denied):
+            self.guard.audit('D1', 'agent-a', str(self.git_path), diff_range='--output=/tmp/x')
+
+    def test_audit_committed_diff_rename_and_symlink_edges(self):
+        (self.git_path / 'src' / 'a.py').write_text('a = 1\n')
+        subprocess.run(['git', '-C', str(self.git_path), 'add', 'src/a.py'], check=True, capture_output=True)
+        subprocess.run(['git', '-C', str(self.git_path), 'commit', '-qm', 'add a'], check=True, capture_output=True)
+
+        # Rename from src/a.py to docs/a.py (crosses out of src scope)
+        (self.git_path / 'docs').mkdir()
+        subprocess.run(['git', '-C', str(self.git_path), 'mv', 'src/a.py', 'docs/a.py'], check=True, capture_output=True)
+        subprocess.run(['git', '-C', str(self.git_path), 'commit', '-qm', 'move out'], check=True, capture_output=True)
+
+        self.guard.claim('D2', 'agent-a', ['src'])
+        res_rename = self.guard.audit('D2', 'agent-a', str(self.git_path), diff_range='HEAD~1..HEAD')
+        self.assertFalse(res_rename['scope_match'])
+        self.assertIn('docs/a.py', res_rename['outside'])
+        self.assertIn('src/a.py', res_rename['allowed'])
+
+        # Committed symlink inside src pointing outside scope
+        os.symlink('../README.md', self.git_path / 'src' / 'escape_link')
+        subprocess.run(['git', '-C', str(self.git_path), 'add', 'src/escape_link'], check=True, capture_output=True)
+        subprocess.run(['git', '-C', str(self.git_path), 'commit', '-qm', 'bad symlink'], check=True, capture_output=True)
+
+        res_sym = self.guard.audit('D2', 'agent-a', str(self.git_path), diff_range='HEAD~1..HEAD')
+        self.assertFalse(res_sym['scope_match'])
+        self.assertIn('src/escape_link', res_sym['outside'])
+
+    def test_audit_working_tree_symlink_edges(self):
+        self.guard.claim('S1', 'agent-a', ['src'])
+        (self.git_path / 'src' / 'target.py').write_text('ok = True\n')
+        os.symlink('target.py', self.git_path / 'src' / 'good_link')
+        ok_res = self.guard.audit('S1', 'agent-a', str(self.git_path))
+        self.assertTrue(ok_res['scope_match'])
+
+        # Symlink inside scope pointing outside scope
+        os.symlink('../README.md', self.git_path / 'src' / 'bad_link')
+        bad_res = self.guard.audit('S1', 'agent-a', str(self.git_path))
+        self.assertFalse(bad_res['scope_match'])
+        self.assertIn('src/bad_link', bad_res['outside'])
+
+    def test_schema_migration_from_legacy_db(self):
+        import sqlite3
+        legacy_path = Path(self.temp.name) / 'legacy.db'
+        conn = sqlite3.connect(legacy_path)
+        conn.execute('''CREATE TABLE tasks (
+            id TEXT PRIMARY KEY, owner TEXT NOT NULL, scopes TEXT NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('active','completed','abandoned')),
+            created TEXT NOT NULL, updated TEXT NOT NULL, evidence TEXT NOT NULL)''')
+        conn.execute('''CREATE TABLE events (
+            sequence INTEGER PRIMARY KEY, task TEXT NOT NULL, action TEXT NOT NULL,
+            owner TEXT NOT NULL, time TEXT NOT NULL, detail TEXT NOT NULL)''')
+        conn.execute("INSERT INTO tasks VALUES ('OLD-1','one','[\"src\"]','active','2026-01-01','2026-01-01','')")
+        conn.commit()
+        conn.close()
+
+        g = Guard(legacy_path)
+        try:
+            tasks = g.tasks()
+            self.assertEqual(len(tasks), 1)
+            self.assertEqual(tasks[0]['fencing_token'], 1)
+            res = g.claim('NEW-1', 'two', ['docs'], lease_seconds=10)
+            self.assertEqual(res['fencing_token'], 2)
+        finally:
+            g.close()
+
 
 if __name__ == '__main__':
     unittest.main()
