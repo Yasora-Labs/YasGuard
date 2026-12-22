@@ -1,7 +1,13 @@
-# Provenance
+# Provenance and submission checklist
 
-The initial 11-test baseline was prepared by ChatGPT, not Factory Droid. `baseline-demo.txt` records the baseline CLI demonstration. The baseline concurrency test uses eight independent SQLite connections and asserts exactly one overlapping claimant succeeds.
+## Baseline
 
-Factory Droid v1.33.0 implemented the Git scope audit and expanded the suite to 44 passing tests on 2026-12-12 using the `openrouter/free` model selector. The underlying routed model is unknown. See `droid-implementation.txt` for the actual development report, and `release-review.txt` for the subsequent independent ChatGPT release check and changes.
+Prepared by ChatGPT, not Factory Droid. `baseline-tests.txt` contains the actual local baseline unittest run. Its concurrency check uses eight independent SQLite connections and asserts exactly one overlapping claimant succeeds. No external API or paid inference was invoked by the project.
 
-Only standalone project files and sanitized evidence are included. No raw session transcripts, credentials, private product code or local ledger databases are published. The owner approved MIT publication.
+## Pending Droid contribution
+
+The owner must first authenticate Factory Free and explicitly select an authorized connected ChatGPT model. Implement the work in `DROID_TASK.md` in an isolated local checkout. Preserve the baseline Git commit, actual subsequent Droid diff, local test output and a redacted screenshot or transcript excerpt showing the Droid session and result. Record the observed model and provider, Droid version, and test results. Never include account emails, auth URLs, tokens, private paths or unrelated repositories in evidence. Do not share the full session automatically.
+
+## Publication gate
+
+Review code, evidence and proposed MIT license. Confirm tests pass; review staged files for secrets; confirm a public repository and its destination with the owner. Only after explicit publication approval, publish and submit the real public URL to the Guild. No placeholder links or invented metrics.

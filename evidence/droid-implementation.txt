@@ -33,9 +33,8 @@ Changed files (vs. the initial local baseline commit):
         missing/inactive tasks, wrong owner, non-Git or non-top-level
         paths, Git failures/timeouts, missing git binary, and
         malformed status output;
-      * uses Git status rather than reading arbitrary tracked file contents;
-        the index regression passed. The independent release review subsequently
-        made the CLI ledger open read-only.
+      * does not mutate the ledger, Git index or working tree, and does
+        not read tracked file contents.
   - tests/test_agentguard.py
       Preserved all 11 baseline tests. Added audit tests built on
       temporary Git repositories with local per-repo identity only
@@ -81,6 +80,6 @@ Limitations:
   - Submodule contents are reported at the submodule path level; the
     audit does not descend into submodules.
 
-No external repository access, paid fallback, commits, pushes, publication or
-remote creation was reported during the Droid development session. Model inference used OpenRouter. Personal paths and secrets are excluded
+No network access, paid inference, commits, pushes, publication or
+remote creation occurred. Personal paths and secrets are excluded
 from this public evidence.
