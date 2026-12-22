@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
         python-version: ["3.10", "3.12"]
 
     runs-on: ${{ matrix.os }}
@@ -38,3 +38,15 @@ jobs:
           python -m pip install --no-deps .
           yasguard --help
           yasguard --db "${{ runner.temp }}/smoke.sqlite3" status
+
+      - name: Multi-worker dogfood scenario
+        run: python scripts/dogfood.py
+
+      - name: Build wheel and install in isolated venv
+        shell: bash
+        run: |
+          python -m pip wheel --no-deps -w "$RUNNER_TEMP/dist" .
+          python -m venv "$RUNNER_TEMP/venv"
+          VPY=$(ls "$RUNNER_TEMP"/venv/*/python* | grep -E 'python(\.exe)?$' | head -1)
+          "$VPY" -m pip install "$RUNNER_TEMP"/dist/yasguard-*.whl
+          "$VPY" -c "import sys, agentguard; sys.exit(agentguard.main(['--db', sys.argv[1], 'status', '--table']))" "$RUNNER_TEMP/w.sqlite3"

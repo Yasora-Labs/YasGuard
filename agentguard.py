@@ -845,6 +845,19 @@ def _contained(path, scope_path):
     return path == scope_path or path.startswith(scope_path + '/')
 
 
+def status_table(tasks):
+    """Monitoring view: one row per task, STALE flags expired leases of active tasks."""
+    rows = [('TASK', 'OWNER', 'STATE', 'LEASE', 'TOKEN', 'REVIEW', 'SCOPES', 'BRANCH')]
+    for t in tasks:
+        stale = t['state'] == 'active' and _is_lease_expired(t.get('lease_expires_at'))
+        lease = 'STALE' if stale else (t.get('lease_expires_at') or '-') if t['state'] == 'active' else '-'
+        rows.append((t['id'], t['owner'], t['state'], lease, str(t.get('fencing_token', '')),
+                     t.get('review_status') or ('required' if t['requires_review'] else '-'),
+                     ','.join(t['scopes']), t.get('branch') or '-'))
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    return '\n'.join('  '.join(c.ljust(w) for c, w in zip(r, widths)).rstrip() for r in rows)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--db', default='.agentguard/state.sqlite3')
@@ -924,7 +937,8 @@ def main(argv=None):
     review.add_argument('--decision', choices=('accepted', 'rejected'), required=True)
     review.add_argument('--notes', required=True)
 
-    commands.add_parser('status')
+    status = commands.add_parser('status')
+    status.add_argument('--table', action='store_true', help='human-readable monitoring table')
     commands.add_parser('history')
     args = parser.parse_args(argv)
     guard = None
@@ -979,7 +993,10 @@ def main(argv=None):
             result = guard.review(args.task, args.reviewer, args.decision, args.notes)
         else:
             result = guard.tasks() if args.command == 'status' else guard.history()
-        print(json.dumps(result, indent=2))
+        if args.command == 'status' and args.table:
+            print(status_table(result))
+        else:
+            print(json.dumps(result, indent=2))
         return 0
     except (Denied, sqlite3.Error, OSError) as exc:
         print(f'AgentGuard: {exc}', file=sys.stderr)

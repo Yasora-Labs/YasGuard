@@ -1,0 +1,11 @@
+1. **Claim (`yasguard claim`)** — exited `0`:
+   - `task`: `tAgy`, `owner`: `antigravity`, `state`: `active`, `scopes`: `["docs"]`
+   - `branch`: `droid`, `worktree_path`: `/private/tmp/ygint/wDroid`, `fencing_token`: `2`
+   - `lease_expires_at`: `2026-12-22T17:26:54.177977+00:00`
+
+2. **File created**:
+   - [docs/antigravity.txt](file:///tmp/ygint/wDroid/docs/antigravity.txt) with content `hello`
+
+3. **Audit (`yasguard audit`)** — exited `0`:
+   - `task`: `tAgy`, `owner`: `antigravity`, `scopes`: `["docs"]`
+   - `allowed`: `["docs/antigravity.txt"]`, `outside`: `[]`, `scope_match`: `true`, `fencing_token`: `2`

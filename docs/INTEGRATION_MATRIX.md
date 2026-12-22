@@ -7,13 +7,15 @@ YasGuard (formerly `yasora-agentguard`) is a **local-first, cooperative advisory
 | Tool / Workflow | Status | Integration Mechanism | Notes & Boundaries |
 | --- | --- | --- | --- |
 | **Local CLI agents** | **Verified integration** | Direct CLI (`python3 agentguard.py ... --db <path>`) | Tested end-to-end via `tests/test_agentguard.py` and `tests/test_release_review.py`. |
-| **Factory Droid** | **Verified integration** | CLI + `DROID_TASK.md` scope audit | Implemented `audit` command and 33 audit/regression tests (`evidence/droid-implementation.txt`). |
-| **Google Antigravity** | **Verified integration** | Direct CLI + Python `unittest` in workspace | Reconciled `origin/main` + `master`, added `depends_on`, `handover`, `review`, and cross-platform QA tests. |
-| **Orca** | **Conceptual compatibility** | Shared `--db` path across Orca worktrees + CLI | Works as a cooperative ledger alongside Orca worktree orchestration; does not control Orca UI, focus, or terminals. |
-| **Claude Code** | **Conceptual compatibility** | Shell tool / hooks invoking `agentguard.py` | Can call `claim`, `heartbeat`, `audit`, `handover`, `complete` via CLI; no native plugin bundled. |
+| **Factory Droid** | **Verified (earlier build); re-run BLOCKED 2026-12-22** | CLI + `DROID_TASK.md` scope audit | Implemented `audit` command and 33 audit/regression tests (`evidence/droid-implementation.txt`). |
+| **Google Antigravity** | **Verified integration (2026-12-22)** | `agy -p` in a worktree calling `yasguard claim` + `audit` against the shared ledger (clean audit, token 2) | Reconciled `origin/main` + `master`, added `depends_on`, `handover`, `review`, and cross-platform QA tests. |
+| **Orca** | **Verified (indirect)** | Both real runs executed inside Orca-managed worktrees against one shared ledger; no Orca-native plugin. |
+| **Claude Code** | **Verified integration (2026-12-22)** | `claude -p` in a worktree calling the pipx-installed `yasguard` | Real run claimed a scope; `audit` correctly caught two stray out-of-scope files and the agent stopped. `evidence/integration/claude-code-real-run.txt`. Partial: complete/overlap steps not reached in that run. |
 | **OpenAI Codex** | **Conceptual compatibility** | Shell tool invoking `agentguard.py` | Can call CLI commands in isolated worktrees with a shared `--db`; no native wrapper bundled. |
 | **GitHub Copilot** | **Conceptual compatibility** | Terminal / agent mode invoking `agentguard.py` | Can invoke CLI in local workspace or CI; no IDE extension bundled. |
 | **MCP-enabled workflows** | **Conceptual compatibility** | Thin MCP wrapper around `Guard` or CLI | No MCP server is shipped in this MIT stdlib baseline; wrapping `Guard` methods is straightforward. |
+
+Factory Droid on 2026-12-22: `droid exec` returned HTTP 402 (no active subscription) so no new run was possible (`evidence/integration/factory-droid-blocked.txt`). Copilot, MCP: no CLI installed / no server shipped; remain conceptual. OpenAI Codex skipped per owner policy.
 
 ## Platform Acceptance Matrix
 

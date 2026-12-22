@@ -56,6 +56,22 @@ See [docs/INTEGRATION_MATRIX.md](docs/INTEGRATION_MATRIX.md) for tool interopera
 
 An abandoned or released task releases its scopes but remains in the history. Use `release TASK --owner OWNER --reason REASON` or `abandon TASK --owner OWNER --reason REASON` only after confirming the old writer has stopped. Tasks without `--lease-seconds` have no automatic expiry; tasks with `--lease-seconds` can only be reclaimed via `reclaim` after `lease_expires_at` has passed, which increments the monotonic `fencing_token` and rejects stale-token writes. A reviewed retry uses a fresh ID.
 
+## Multi-worker workflow (worktrees, one shared ledger)
+
+Give every agent its own `git worktree` and point all of them at **one** ledger with an absolute `--db`
+(the default `.agentguard/state.sqlite3` is per-directory). Each agent claims before editing, heartbeats,
+audits before committing, and completes; a different agent reviews when `--requires-review` is set.
+
+```sh
+yasguard --db /abs/ledger.sqlite3 claim api --owner alice --scope api --repo . --lease-seconds 600
+yasguard --db /abs/ledger.sqlite3 status --table      # monitoring view; STALE = expired lease, reclaimable
+python3 scripts/dogfood.py                            # reproducible 3-worktree scenario (conflict, crash, review)
+```
+
+Agent instructions to paste into `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`: "Before editing, run `yasguard claim`;
+if it exits 2 stop and report. Run `yasguard audit` before every commit. Never edit outside your scope."
+Verified agents are listed in `docs/INTEGRATION_MATRIX.md`; enforcement is cooperative, not an OS sandbox.
+
 ## Design and limits
 
 SQLite `BEGIN IMMEDIATE` serializes claim, heartbeat, renew, reclaim, release, finish, and audit-event decisions across cooperating local processes. Task IDs are unique. Path matching is lexical, repository-relative, case-folded and segment-aware. Audit checks both working-tree changes (`git status -z`) and committed diffs (`git diff --raw -z --diff`), including both sides of renames and symlink target containment within the repository and admitted scopes. The `events` table uses SQLite `BEFORE UPDATE`/`BEFORE DELETE` triggers to enforce append-only behavior inside SQLite and stores SHA-256 checksums for `test-receipt` metadata. No distributed guarantees, OS-level security enforcement, process fencing, authentication, tamper-proof filesystem audit, or Orca focus control are provided. Owner IDs are cooperative labels, not secrets or credentials. All writers must cooperate. Completion evidence and test receipts are caller-supplied; the ledger does not execute tests or prove authorship. Never store credentials or sensitive logs in evidence.

@@ -1,0 +1,9 @@
+PASS overlap + dependency gates
+PASS scope audit
+PASS crash recovery + fencing
+PASS review gate + dependency released
+TASK  OWNER  STATE      LEASE                             TOKEN  REVIEW    SCOPES  BRANCH
+api   alice  completed  -                                 1      accepted  api     alice
+docs  carol  active     -                                 4      -         docs    carol
+ui    carol  active     2026-12-22T17:23:37.943495+00:00  3      -         ui      carol
+
