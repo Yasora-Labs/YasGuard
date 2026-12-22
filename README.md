@@ -72,6 +72,17 @@ Agent instructions to paste into `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`: "Before ed
 if it exits 2 stop and report. Run `yasguard audit` before every commit. Never edit outside your scope."
 Verified agents are listed in `docs/INTEGRATION_MATRIX.md`; enforcement is cooperative, not an OS sandbox.
 
+### Backup, integrity, MCP
+
+```sh
+yasguard --db /abs/ledger.sqlite3 check                  # PRAGMA integrity_check + counts
+yasguard --db /abs/ledger.sqlite3 backup /abs/bak.sqlite3 # consistent online copy, never overwrites
+yasguard-mcp --db /abs/ledger.sqlite3                     # minimal stdio MCP server (status, claim, heartbeat, audit, complete)
+```
+Restore = stop agents, copy the backup over the ledger, run `check`. MCP config example:
+`{"mcpServers":{"yasguard":{"command":"yasguard-mcp","args":["--db","/abs/ledger.sqlite3"]}}}`. The MCP server is as advisory as the CLI.
+See `docs/SECURITY_TEST_MAP.md` for what is tested and what is not claimed (no sandbox, no tamper-proofing).
+
 ## Design and limits
 
 SQLite `BEGIN IMMEDIATE` serializes claim, heartbeat, renew, reclaim, release, finish, and audit-event decisions across cooperating local processes. Task IDs are unique. Path matching is lexical, repository-relative, case-folded and segment-aware. Audit checks both working-tree changes (`git status -z`) and committed diffs (`git diff --raw -z --diff`), including both sides of renames and symlink target containment within the repository and admitted scopes. The `events` table uses SQLite `BEFORE UPDATE`/`BEFORE DELETE` triggers to enforce append-only behavior inside SQLite and stores SHA-256 checksums for `test-receipt` metadata. No distributed guarantees, OS-level security enforcement, process fencing, authentication, tamper-proof filesystem audit, or Orca focus control are provided. Owner IDs are cooperative labels, not secrets or credentials. All writers must cooperate. Completion evidence and test receipts are caller-supplied; the ledger does not execute tests or prove authorship. Never store credentials or sensitive logs in evidence.

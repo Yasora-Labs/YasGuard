@@ -742,6 +742,27 @@ class Guard:
             'requires_review': bool(row['requires_review']),
         }
 
+    def check(self):
+        """SQLite integrity check; raises Denied when the ledger is damaged."""
+        rows = [r[0] for r in self.db.execute('PRAGMA integrity_check')]
+        if rows != ['ok']:
+            raise Denied('ledger integrity check failed: ' + '; '.join(rows[:5]))
+        return {'integrity': 'ok', 'tasks': self.db.execute('SELECT COUNT(*) FROM tasks').fetchone()[0],
+                'events': self.db.execute('SELECT COUNT(*) FROM events').fetchone()[0]}
+
+    def backup(self, dest):
+        """Consistent online copy (safe while other agents write); refuses to overwrite."""
+        dest = Path(dest)
+        if dest.exists():
+            raise Denied(f'backup destination exists: {dest}')
+        self.check()
+        out = sqlite3.connect(str(dest))
+        try:
+            self.db.backup(out)
+        finally:
+            out.close()
+        return {'backup': str(dest), **Guard(str(dest)).check()}
+
     def tasks(self):
         result = []
         for row in self.db.execute('SELECT * FROM tasks ORDER BY id'):
@@ -940,10 +961,13 @@ def main(argv=None):
     status = commands.add_parser('status')
     status.add_argument('--table', action='store_true', help='human-readable monitoring table')
     commands.add_parser('history')
+    commands.add_parser('check')
+    bk = commands.add_parser('backup')
+    bk.add_argument('dest')
     args = parser.parse_args(argv)
     guard = None
     try:
-        if args.command in ('audit', 'verify-receipt'):
+        if args.command in ('audit', 'verify-receipt', 'check', 'backup'):
             if not Path(args.db).exists():
                 raise Denied(f'ledger database not found: {args.db}')
         else:
@@ -989,6 +1013,10 @@ def main(argv=None):
                 commit_sha=args.commit_sha, scope_paths=args.scope,
                 test_receipt_seq=args.test_receipt_seq, fencing_token=args.fencing_token,
             )
+        elif args.command == 'check':
+            result = guard.check()
+        elif args.command == 'backup':
+            result = guard.backup(args.dest)
         elif args.command == 'review':
             result = guard.review(args.task, args.reviewer, args.decision, args.notes)
         else:

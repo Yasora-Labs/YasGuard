@@ -1,0 +1,6 @@
+Warning: no stdin data received in 3s, proceeding without it. If piping from a slow command, redirect stdin explicitly: < /dev/null to skip, or wait longer.
+1. `tMcp` was claimed for `claude-mcp` on scope `src`. It is active with fencing token 1.
+2. The `tMcp2` claim for `other` on `src/a.py` was denied: "src/a.py overlaps src held by tMcp (claude-mcp)".
+3. Status shows only `tMcp`, active, owned by `claude-mcp`, scope `src`.
+
+I skipped nothing. The `tMcp` claim is still held, so release it with `yasguard_complete` if you don't want it to stay.

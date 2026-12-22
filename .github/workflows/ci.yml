@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
@@ -50,3 +52,12 @@ jobs:
           VPY=$(ls "$RUNNER_TEMP"/venv/*/python* | grep -E 'python(\.exe)?$' | head -1)
           "$VPY" -m pip install "$RUNNER_TEMP"/dist/yasguard-*.whl
           "$VPY" -c "import sys, agentguard; sys.exit(agentguard.main(['--db', sys.argv[1], 'status', '--table']))" "$RUNNER_TEMP/w.sqlite3"
+
+      - name: Upgrade from previous release candidate wheel, backup and integrity check
+        run: python scripts/upgrade_check.py 7b4c0bf
+
+      - name: pipx install smoke
+        shell: bash
+        run: |
+          python -m pip install pipx
+          python -m pipx run --spec "$(ls "$RUNNER_TEMP"/dist/yasguard-*.whl)" yasguard --db "$RUNNER_TEMP/p.sqlite3" status --table

@@ -5,6 +5,7 @@ All notable changes to YasGuard (formerly `yasora-agentguard`) are documented in
 ## [Unreleased]
 - `status --table` monitoring view with STALE lease flag.
 - Multi-process stress tests (`tests/test_stress.py`), `scripts/dogfood.py`, macOS Intel + wheel-install CI steps.
+- `check` / `backup` commands, `yasguard-mcp` stdio MCP server, `scripts/upgrade_check.py`, `docs/SECURITY_TEST_MAP.md`.
 - `docs/ACCEPTANCE_MATRIX.md`, real-agent evidence under `evidence/integration/`.
 
 ## [0.1.0] - 2026-12-22

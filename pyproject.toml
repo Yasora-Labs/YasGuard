@@ -30,6 +30,7 @@ Repository = "https://github.com/Yasora-Labs/YasGuard"
 
 [project.scripts]
 yasguard = "agentguard:main"
+yasguard-mcp = "yasguard_mcp:main"
 
 [tool.setuptools]
-py-modules = ["agentguard"]
+py-modules = ["agentguard", "yasguard_mcp"]
