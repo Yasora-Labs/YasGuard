@@ -40,11 +40,11 @@ python3 agentguard.py audit UI-1 --owner droid-a --repo .
 python3 agentguard.py audit UI-1 --owner droid-a --repo . --diff HEAD~1..HEAD
 
 # 5. Record a checksummed test receipt and structured handover
-python3 agentguard.py test-receipt UI-1 --owner droid-a --command 'python3 -m unittest' --exit-code 0 --summary '67 tests ok' --fencing-token 1
+python3 agentguard.py test-receipt UI-1 --owner droid-a --command 'python3 -m unittest' --exit-code 0 --summary '91 tests ok' --fencing-token 1
 python3 agentguard.py handover UI-1 --from-owner droid-a --to-owner reviewer-b --summary 'ready for review' --commit 6d906dd --test-receipt 2 --fencing-token 1
 
 # 6. Complete, independently review, and unblock dependent tasks
-python3 agentguard.py complete UI-1 --owner droid-a --evidence 'all 67 tests ok' --fencing-token 1
+python3 agentguard.py complete UI-1 --owner droid-a --evidence 'all 91 tests ok' --fencing-token 1
 python3 agentguard.py review UI-1 --reviewer reviewer-b --decision accepted --notes 'verified scope and tests'
 python3 agentguard.py claim UI-NEXT --owner droid-a --scope src/ui --depends-on UI-1
 python3 agentguard.py history
@@ -89,7 +89,7 @@ SQLite `BEGIN IMMEDIATE` serializes claim, heartbeat, renew, reclaim, release, f
 
 ## Factory Droid contribution
 
-`DROID_TASK.md` specified a read-only Git working-tree scope audit. It is implemented as `audit TASK --owner OWNER --repo REPO` in `agentguard.py`: verify the task is active and owned by the caller, require `--repo` to be the Git top-level root, read `git status -z --porcelain=v1 --untracked-files=all` (no shell, explicit timeout), and compare each changed path — including both sides of renames — against the admitted scopes with segment-aware containment. It prints allowed and outside paths as JSON and exits 1 when any outside path exists; Git errors, timeouts, and malformed output are refused rather than silently passed. Audit never mutates the ledger, the Git index, or the working tree (it runs Git with optional locks disabled). It is an advisory check, not an OS sandbox or proof of authorship. In a shared checkout, other agents' changes can be reported as outside; prefer isolated clean worktrees per agent and a shared ledger outside those worktrees. Existing tests plus reproducible temporary-repository audit tests run with:
+`DROID_TASK.md` specified a read-only Git working-tree scope audit. It is implemented as `audit TASK --owner OWNER --repo REPO` in `agentguard.py`: verify the task is active and owned by the caller, require `--repo` to be the Git top-level root, read `git status -z --porcelain=v1 --untracked-files=all` (no shell, explicit timeout), and compare each changed path — including both sides of renames — against the admitted scopes with segment-aware containment. It prints allowed and outside paths as JSON and exits 1 when any outside path exists; Git errors, timeouts, and malformed output are refused rather than silently passed. Audit records an `audit` event row in the ledger `events` table, and never mutates the Git index or working tree (it runs Git with optional locks disabled). It is an advisory check, not an OS sandbox or proof of authorship. In a shared checkout, other agents' changes can be reported as outside; prefer isolated clean worktrees per agent and a shared ledger outside those worktrees. Existing tests plus reproducible temporary-repository audit tests run with:
 
 ```sh
 python3 -m unittest discover -s tests -v

@@ -10,6 +10,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -44,12 +45,23 @@ def _is_lease_expired(lease_expires_at, now_dt=None):
     return (now_dt or _now_dt()) >= _parse_ts(lease_expires_at)
 
 
+_WIN_RESERVED = frozenset(
+    {'CON', 'PRN', 'AUX', 'NUL', *(f'COM{i}' for i in range(1, 10)), *(f'LPT{i}' for i in range(1, 10))}
+)
+
+
 def scope(value):
     """Portable lexical path scope; deliberately conservative about case."""
     if not value or value.startswith(('/', '\\')) or '\\' in value or ':' in value:
         raise Denied('scope must be a repository-relative POSIX path')
+    value = unicodedata.normalize('NFC', value)
     parts = value.rstrip('/').split('/')
-    if any(p in ('', '.', '..') for p in parts) or any(ord(c) < 32 for c in value):
+    for p in parts:
+        if p in ('', '.', '..') or p.endswith(('.', ' ')):
+            raise Denied('invalid scope path')
+        if p.split('.', 1)[0].upper() in _WIN_RESERVED:
+            raise Denied('invalid scope path')
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
         raise Denied('invalid scope path')
     return '/'.join(parts).casefold()
 
@@ -78,9 +90,9 @@ def _parse_git_status_z_entries(output: bytes) -> list[tuple[bytes, str]]:
     NUL-terminated source path. Both sides are audit-relevant, so both
     contribute paths. Malformed or unexpected output raises Denied.
     """
-    valid = {b'??', b' A', b' M', b' D', b' R', b' C', b'D ',
+    valid = {b'??', b' A', b' M', b' D', b' R', b' C', b' T', b'D ',
              b'DD', b'AU', b'UD', b'UA', b'DU', b'AA', b'UU'}
-    valid.update(bytes((x, y)) for x in b'MTARC' for y in b' MTD')
+    valid.update(bytes((x, y)) for x in b'MTARC' for y in b' MTDT')
     entries = []
     i = 0
     n = len(output)
@@ -136,7 +148,7 @@ def _git_env():
 def _run_git(args: list[str], cwd: Path, *, text: bool = False) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(
-            ['git', *args],
+            ['git', '-c', 'core.fsmonitor=false', *args],
             cwd=cwd,
             capture_output=True,
             text=text,
@@ -189,8 +201,7 @@ def _resolve_repo_identity(repo_path: Path) -> dict[str, str]:
 def _run_git_status_z(repo_path: Path) -> bytes:
     """Run git status -z and return raw output."""
     result = _run_git(
-        ['-c', 'core.fsmonitor=false',
-         '-c', 'status.showUntrackedFiles=all',
+        ['-c', 'status.showUntrackedFiles=all',
          '-c', 'status.submoduleSummary=false',
          'status', '-z', '--porcelain=v1', '--untracked-files=all',
          '--ignore-submodules=none'],
@@ -215,7 +226,7 @@ def _run_git_diff_raw_z(repo_path: Path, diff_range: str) -> bytes:
     """Run git diff --raw -z -M --no-ext-diff <diff_range>."""
     diff_range = _validate_diff_range(diff_range)
     result = _run_git(
-        ['diff', '--raw', '-z', '-M', '--no-ext-diff', diff_range],
+        ['diff', '--raw', '-z', '-M', '--no-ext-diff', diff_range, '--'],
         repo_path,
         text=False,
     )
@@ -266,8 +277,7 @@ def _parse_git_diff_raw_z(output: bytes) -> list[tuple[str, str, str]]:
             entries.append((first_path, new_mode, new_sha))
 
     for path, _, _ in entries:
-        if not path.replace('\\', '/').rstrip('/'):
-            raise Denied('malformed git diff output: empty path')
+        scope(path)
     return entries
 
 
@@ -279,7 +289,7 @@ def _symlink_target_in_scope(link_rel_path: str, target: str, scopes: list[str])
     joined = posixpath.normpath(posixpath.join(link_dir, target.replace('\\', '/')))
     if joined in ('', '.', '..') or joined.startswith('../') or joined.startswith('/'):
         return False
-    folded = joined.casefold()
+    folded = unicodedata.normalize('NFC', joined).casefold()
     return any(_contained(folded, s) for s in scopes)
 
 
@@ -303,7 +313,7 @@ def _disk_path_symlink_safe(root: Path, raw_rel_path: str, scopes: list[str]) ->
                 rel_resolved = resolved.relative_to(root.resolve())
             except (OSError, ValueError):
                 return False
-            folded = rel_resolved.as_posix().casefold()
+            folded = unicodedata.normalize('NFC', rel_resolved.as_posix()).casefold()
             if not any(_contained(folded, s) for s in scopes):
                 return False
     return True
@@ -316,7 +326,13 @@ def _receipt_checksum(receipt: dict) -> str:
 
 class Guard:
     def __init__(self, path):
+        existed = path != ':memory:' and Path(path).exists()
         self.db = sqlite3.connect(path, timeout=10, isolation_level=None)
+        if not existed and path != ':memory:' and os.name == 'posix':
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
         self.db.row_factory = sqlite3.Row
         try:
             self._init_schema()
@@ -325,6 +341,7 @@ class Guard:
             raise
 
     def _init_schema(self):
+        self.db.execute('PRAGMA trusted_schema=OFF')
         self.db.execute('''CREATE TABLE IF NOT EXISTS tasks (
             id TEXT PRIMARY KEY, owner TEXT NOT NULL, scopes TEXT NOT NULL,
             state TEXT NOT NULL CHECK(state IN ('active','completed','abandoned')),
@@ -381,6 +398,7 @@ class Guard:
             "INSERT OR IGNORE INTO meta(key, value) VALUES ('fencing_token', "
             "COALESCE((SELECT MAX(fencing_token) FROM tasks), 0))"
         )
+        self.db.execute('PRAGMA user_version=1')
 
     def close(self):
         self.db.close()
@@ -598,8 +616,8 @@ class Guard:
     def record_test_receipt(self, task, owner, command, exit_code, output_summary, *,
                             fencing_token=None, passed=None, metadata=None):
         task, owner = identifier(task), identifier(owner)
-        if not command or not command.strip():
-            raise Denied('provide a nonempty test command')
+        if not command or not command.strip() or len(command) > 4000:
+            raise Denied('provide a nonempty test command (max 4000 characters)')
         if not output_summary or not output_summary.strip() or len(output_summary) > 4000:
             raise Denied('provide a nonempty output_summary (max 4000 characters)')
         with self.transaction():
@@ -638,6 +656,8 @@ class Guard:
             receipt = json.loads(row['detail'])
         except json.JSONDecodeError as exc:
             raise Denied(f'corrupt test-receipt JSON at sequence {sequence}: {exc}')
+        if not isinstance(receipt, dict):
+            raise Denied(f'corrupt test-receipt payload at sequence {sequence}: expected object')
         expected = _receipt_checksum(receipt)
         valid = bool(row['checksum']) and hmac.compare_digest(row['checksum'], expected)
         return {
@@ -757,19 +777,32 @@ class Guard:
     def backup(self, dest):
         """Consistent online copy (safe while other agents write); refuses to overwrite."""
         dest = Path(dest)
-        if dest.exists():
+        if dest.is_symlink() or dest.exists():
             raise Denied(f'backup destination exists: {dest}')
         self.check()
-        out = sqlite3.connect(str(dest))
+        flags = os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0)
         try:
-            self.db.backup(out)
-        finally:
-            out.close()
-        copy = Guard(str(dest))
+            fd = os.open(str(dest), flags, 0o600)
+        except FileExistsError:
+            raise Denied(f'backup destination exists: {dest}')
+        os.close(fd)
         try:
-            return {'backup': str(dest), **copy.check()}
-        finally:
-            copy.close()
+            out = sqlite3.connect(str(dest))
+            try:
+                self.db.backup(out)
+            finally:
+                out.close()
+            copy = Guard(str(dest))
+            try:
+                return {'backup': str(dest), **copy.check()}
+            finally:
+                copy.close()
+        except BaseException:
+            try:
+                dest.unlink()
+            except OSError:
+                pass
+            raise
 
     def tasks(self):
         result = []
@@ -813,7 +846,7 @@ class Guard:
         if diff_range is None:
             raw = _run_git_status_z(root)
             for _, raw_path in _parse_git_status_z_entries(raw):
-                norm = raw_path.replace('\\', '/').rstrip('/').casefold()
+                norm = unicodedata.normalize('NFC', raw_path.replace('\\', '/').rstrip('/')).casefold()
                 if any(_contained(norm, s) for s in scopes) and _disk_path_symlink_safe(root, raw_path, scopes):
                     allowed.append(norm)
                 else:
@@ -821,15 +854,22 @@ class Guard:
         else:
             raw = _run_git_diff_raw_z(root, diff_range)
             for raw_path, new_mode, new_sha in _parse_git_diff_raw_z(raw):
-                norm = raw_path.replace('\\', '/').rstrip('/').casefold()
+                norm = unicodedata.normalize('NFC', raw_path.replace('\\', '/').rstrip('/')).casefold()
                 in_scope = any(_contained(norm, s) for s in scopes)
-                if in_scope and new_mode == '120000' and new_sha != '0' * 40:
-                    blob = _run_git(['cat-file', '-p', new_sha], root, text=False)
-                    if blob.returncode != 0:
+                if in_scope and new_mode == '120000':
+                    if set(new_sha) == {'0'} or not re.fullmatch(r'[0-9a-fA-F]{7,64}', new_sha):
                         in_scope = False
                     else:
-                        target = blob.stdout.decode('utf-8', errors='replace').rstrip('\n')
-                        in_scope = _symlink_target_in_scope(raw_path, target, scopes)
+                        blob = _run_git(['cat-file', '-p', new_sha], root, text=False)
+                        if blob.returncode != 0:
+                            in_scope = False
+                        else:
+                            try:
+                                target = blob.stdout.decode('utf-8', errors='strict').rstrip('\n')
+                            except UnicodeDecodeError:
+                                in_scope = False
+                            else:
+                                in_scope = _symlink_target_in_scope(raw_path, target, scopes)
                 if in_scope:
                     allowed.append(norm)
                 else:
@@ -890,7 +930,7 @@ def status_table(tasks):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--db', default='.agentguard/state.sqlite3')
-    commands = parser.add_subparsers(dest='command', required=True)
+    commands = parser.add_subparsers(dest='subcommand', required=True)
 
     claim = commands.add_parser('claim')
     claim.add_argument('task')
@@ -975,61 +1015,61 @@ def main(argv=None):
     args = parser.parse_args(argv)
     guard = None
     try:
-        if args.command in ('audit', 'verify-receipt', 'check', 'backup'):
+        if args.subcommand in ('audit', 'verify-receipt', 'check', 'backup', 'status', 'history'):
             if not Path(args.db).exists():
                 raise Denied(f'ledger database not found: {args.db}')
         else:
             Path(args.db).parent.mkdir(parents=True, exist_ok=True)
         guard = Guard(args.db)
-        if args.command == 'claim':
+        if args.subcommand == 'claim':
             result = guard.claim(args.task, args.owner, args.scope,
                                  repo_path=args.repo, lease_seconds=args.lease_seconds,
                                  depends_on=args.depends_on, requires_review=args.requires_review)
-        elif args.command == 'heartbeat':
+        elif args.subcommand == 'heartbeat':
             result = guard.heartbeat(args.task, args.owner, fencing_token=args.fencing_token)
-        elif args.command == 'renew':
+        elif args.subcommand == 'renew':
             result = guard.renew(args.task, args.owner, args.lease_seconds, fencing_token=args.fencing_token)
-        elif args.command == 'reclaim':
+        elif args.subcommand == 'reclaim':
             result = guard.reclaim(args.task, args.owner, lease_seconds=args.lease_seconds,
                                    reason=args.reason, repo_path=args.repo)
-        elif args.command == 'release':
+        elif args.subcommand == 'release':
             result = guard.release(args.task, args.owner, args.reason, fencing_token=args.fencing_token)
-        elif args.command == 'complete':
+        elif args.subcommand == 'complete':
             result = guard.finish(args.task, args.owner, 'completed', args.evidence,
                                   fencing_token=args.fencing_token)
-        elif args.command == 'abandon':
+        elif args.subcommand == 'abandon':
             result = guard.finish(args.task, args.owner, 'abandoned', args.reason,
                                   fencing_token=args.fencing_token)
-        elif args.command == 'audit':
+        elif args.subcommand == 'audit':
             result = guard.audit(args.task, args.owner, args.repo,
                                  diff_range=args.diff_range, fencing_token=args.fencing_token)
             if not result['scope_match']:
                 print(json.dumps(result, indent=2))
                 return 1
-        elif args.command == 'test-receipt':
+        elif args.subcommand == 'test-receipt':
             result = guard.record_test_receipt(args.task, args.owner, args.command,
                                                args.exit_code, args.summary,
                                                fencing_token=args.fencing_token)
-        elif args.command == 'verify-receipt':
+        elif args.subcommand == 'verify-receipt':
             result = guard.verify_test_receipt(args.sequence)
             if not result['valid']:
                 print(json.dumps(result, indent=2))
                 return 1
-        elif args.command == 'handover':
+        elif args.subcommand == 'handover':
             result = guard.handover(
                 args.task, args.from_owner, args.to_owner, args.summary,
                 commit_sha=args.commit_sha, scope_paths=args.scope,
                 test_receipt_seq=args.test_receipt_seq, fencing_token=args.fencing_token,
             )
-        elif args.command == 'check':
+        elif args.subcommand == 'check':
             result = guard.check()
-        elif args.command == 'backup':
+        elif args.subcommand == 'backup':
             result = guard.backup(args.dest)
-        elif args.command == 'review':
+        elif args.subcommand == 'review':
             result = guard.review(args.task, args.reviewer, args.decision, args.notes)
         else:
-            result = guard.tasks() if args.command == 'status' else guard.history()
-        if args.command == 'status' and args.table:
+            result = guard.tasks() if args.subcommand == 'status' else guard.history()
+        if args.subcommand == 'status' and args.table:
             print(status_table(result))
         else:
             print(json.dumps(result, indent=2))

@@ -1,9 +1,9 @@
 # Orca-managed worktrees (tripletail + yg-orca-qa), shared ledger
-  "worktree_path": "/Users/USER/orca/workspaces/yasora-agentguard/tripletail",
+  "worktree_path": "<WORKTREE_A>",
   "branch": "yasora-labs/owner-master-execution-parallel",
 AgentGuard: docs/x overlaps docs held by orcaA (worker-a)
 rc(overlap)=2
-  "worktree_path": "/Users/USER/orca/workspaces/yasora-agentguard/yg-orca-qa",
+  "worktree_path": "<WORKTREE_B>",
   "branch": "yasora-labs/yg-orca-qa",
     "docs/stray.txt"
   "scope_match": false,

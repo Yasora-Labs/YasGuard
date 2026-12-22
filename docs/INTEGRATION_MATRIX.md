@@ -15,7 +15,7 @@ YasGuard (formerly `yasora-agentguard`) is a **local-first, cooperative advisory
 | **MCP-enabled workflows** | **Verified integration (2026-12-22)** | `yasguard-mcp` stdio server (5 tools) added to this repo; driven by real Claude Code `--mcp-config` | Claim, overlap denial and status verified through a real MCP client (`evidence/integration/claude-code-mcp-real-run.txt`) plus protocol tests. Antigravity MCP re-test 2026-12-22: `agy mcp add` accepted the server, but the run failed with HTTP 429 (AI credits exhausted), so BLOCKED (`evidence/integration/antigravity-mcp-blocked.txt`). Copilot not installed. No other MCP client tested. |
 | **Orca worktrees** | **Verified (2026-12-22)** | Two Orca-managed worktrees (`orca worktree create`) on one ledger | Overlap denied, stray write caught by audit (`evidence/integration/orca-worktrees-run.txt`). No Orca-native plugin. |
 
-Factory Droid on 2026-12-22: `droid exec` returned HTTP 402 (no active subscription) so no new run was possible (`evidence/integration/factory-droid-blocked.txt`). Copilot, MCP: no CLI installed / no server shipped; remain conceptual. OpenAI Codex skipped per owner policy.
+Factory Droid on 2026-12-22: `droid exec` returned HTTP 402 (no active subscription) so no new run was possible (`evidence/integration/factory-droid-blocked.txt`). Copilot: no CLI installed; remains conceptual. OpenAI Codex skipped per owner policy.
 
 ## Platform Acceptance Matrix
 
@@ -23,7 +23,8 @@ Allowed statuses: `PASS` / `FAIL` / `BLOCKED` / `NOT TESTED` / `NOT APPLICABLE`.
 
 | Platform / Target | Status | Scope & Evidence |
 | --- | --- | --- |
-| **macOS (arm64, local Python 3.15 + Git)** | **PASS** | Full `python3 -m unittest discover -s tests -v` suite executed locally on `integration/reconcile-main-master`. |
-| **Linux (POSIX filesystem / Git)** | **NOT TESTED** | Portable POSIX/SQLite code paths and `scope()` grammar are designed for Linux, but no Linux runner was executed in this workspace. |
-| **Windows (NTFS / case-insensitive paths)** | **NOT TESTED** | Cross-platform path rejection tests (`C:\...`, UNC, backslashes, case-folding) pass via unit tests on macOS; no native Windows runner was executed. |
+| **macOS (arm64, local Python 3.15 + Git; CI `macos-latest`)** | **PASS (local & CI 3.10) / PENDING (CI 3.12)** | Full `python3 -m unittest discover -s tests -v` suite executed locally. CI run `51125115471`: `macos-latest` Python 3.10 **PASS**; Python 3.12 queued. |
+| **macOS (Intel, CI `macos-15-intel`)** | **PASS** | CI run `51125115471`: both Python 3.10 and 3.12 **PASS**. |
+| **Linux (CI `ubuntu-latest`, Python 3.10/3.12)** | **PASS** | CI run `51125115471`: both Python 3.10 and 3.12 **PASS**. |
+| **Windows (CI `windows-latest`, Python 3.10/3.12)** | **PASS** | CI run `51125115471`: both Python 3.10 and 3.12 **PASS**. |
 | **Network / Remote / Multi-host distributed locks** | **NOT APPLICABLE** | AgentGuard is intentionally local-first (single-host SQLite `BEGIN IMMEDIATE`); distributed locking is out of scope. |
