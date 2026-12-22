@@ -318,7 +318,11 @@ class Guard:
     def __init__(self, path):
         self.db = sqlite3.connect(path, timeout=10, isolation_level=None)
         self.db.row_factory = sqlite3.Row
-        self._init_schema()
+        try:
+            self._init_schema()
+        except BaseException:
+            self.db.close()  # release the file handle (Windows cannot delete open files)
+            raise
 
     def _init_schema(self):
         self.db.execute('''CREATE TABLE IF NOT EXISTS tasks (
@@ -761,7 +765,11 @@ class Guard:
             self.db.backup(out)
         finally:
             out.close()
-        return {'backup': str(dest), **Guard(str(dest)).check()}
+        copy = Guard(str(dest))
+        try:
+            return {'backup': str(dest), **copy.check()}
+        finally:
+            copy.close()
 
     def tasks(self):
         result = []
