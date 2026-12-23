@@ -10,11 +10,11 @@ A Yasora Labs product (formerly `yasora-agentguard`). It is advisory coordinatio
 
 Independent tasks run side by side. Two agents asking for the same files, or the same task twice, are stopped at the claim. Before a commit, `audit` compares what changed in Git with what the task was allowed to touch.
 
-<img src="docs/screenshots/terminal-claim.png" width="740" alt="Terminal: alice claims src/ui; bob's claim on a file inside it is refused with exit code 2">
+<img src="docs/screenshots/terminal-claim-macos.png" width="740" alt="Terminal: alice claims src/ui; bob's claim on a file inside it is refused with exit code 2">
 
-<img src="docs/screenshots/terminal-audit.png" width="740" alt="Terminal: an audit lists two changed files outside the task's scope, then the status table of active tasks">
+<img src="docs/screenshots/terminal-audit-macos.png" width="740" alt="Terminal: an audit lists two changed files outside the task's scope, then the status table of active tasks">
 
-*Real output of the installed `yasguard` command in a throw-away demo repository (Linux terminal, made-up names).*
+*Real output of the `yasguard` command in the macOS Terminal, in a throw-away demo repository with made-up names.*
 
 ## Features
 
