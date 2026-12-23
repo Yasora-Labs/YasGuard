@@ -63,7 +63,7 @@ jobs:
           "$VPY" -c "import sys, agentguard; sys.exit(agentguard.main(['--db', sys.argv[1], 'claim', 'SMOKE', '--owner', 'ci', '--scope', 'src']) or agentguard.main(['--db', sys.argv[1], 'status', '--table']))" "$RUNNER_TEMP/w.sqlite3"
 
       - name: Upgrade from previous release candidate wheel, backup and integrity check
-        run: python scripts/upgrade_check.py 7b4c0bf
+        run: python scripts/upgrade_check.py 80ffa36
 
       - name: pipx install smoke
         shell: bash
