@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/icon.svg" width="96" alt="YasGuard logo"></p>
+
 # YasGuard — AI Agent Governance & Development Coordination
 
 *(Formerly `yasora-agentguard`)*
